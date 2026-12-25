@@ -1,8 +1,9 @@
 // Homebrew/homebrew-core Formula/m/makensis.rb at c9323826 (3.13),
 // 23958071 (3.12), cdb550c2 (3.11), 73c627a3 (3.10). Newer releases
 // no longer ship Intel or older macOS bottles. Use the newest compatible one.
-import { copyFileSync, cpSync, mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { copyTree } from './toolchain.mjs'
 
 const bottles = [
   [26, 'arm64', '3.13', 'e7c507dc02c50a630db44948fc68ff4dea7c2bae64592d96d134952c2624ddc1'],
@@ -35,7 +36,7 @@ export async function installNsis({ dest, tmp, download, extract, platform, arch
     }, archive)
     extract(archive, unpacked)
     const source = join(unpacked, 'nsis-3.13')
-    cpSync(join(source, 'Bin'), join(dest, 'bin'), { recursive: true })
+    copyTree(join(source, 'Bin'), join(dest, 'bin'))
     copyFileSync(join(source, 'makensis.exe'), join(dest, 'makensis.exe'))
     copyResources(source, dest)
     return
@@ -63,6 +64,6 @@ export async function installNsis({ dest, tmp, download, extract, platform, arch
 
 function copyResources(source, dest) {
   for (const name of ['COPYING', 'Contrib', 'Include', 'Stubs', 'Plugins', 'nsisconf.nsh']) {
-    cpSync(join(source, name), join(dest, name), { recursive: true })
+    copyTree(join(source, name), join(dest, name))
   }
 }

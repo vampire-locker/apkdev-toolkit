@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
-import { buildEnv, checksFor, exe, hasStd, host, isMac, mac, root, targetsFor, win } from '../scripts/toolchain.mjs'
+import { buildEnv, checksFor, copyTree, exe, hasStd, host, isMac, mac, root, targetsFor, win } from '../scripts/toolchain.mjs'
 
 function temporary(t) {
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), 'apkdev 初始化 '))
@@ -54,7 +54,7 @@ test('checking is read-only and a corrupt archive never replaces an existing too
   skip: !isMac && process.platform !== 'win32',
 }, t => {
   const dir = temporary(t)
-  cpSync(join(root, 'scripts'), join(dir, 'scripts'), { recursive: true })
+  copyTree(join(root, 'scripts'), join(dir, 'scripts'))
   symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'), 'junction')
   assert.ok(existsSync(join(dir, 'scripts', 'setup.mjs')))
   assert.ok(existsSync(join(dir, 'node_modules', 'vite', 'package.json')))

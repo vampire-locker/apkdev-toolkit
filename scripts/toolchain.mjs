@@ -1,8 +1,8 @@
 // Shared by setup and release builds. A private install never changes the login shell.
 import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync, realpathSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const root = fileURLToPath(new URL('../', import.meta.url))
@@ -60,6 +60,26 @@ export function systemTool(name) {
   const sysRoot = process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows'
   const full = join(sysRoot, 'System32', name + '.exe')
   return existsSync(full) ? full : name + '.exe'
+}
+
+// Node 22's native C++ fs.cpSync fast-path can mishandle non-ASCII Windows paths;
+// copy explicitly via libuv UTF-16 fs APIs instead.
+export function copyTree(src, dest) {
+  if (statSync(src).isDirectory()) {
+    mkdirSync(dest, { recursive: true })
+    for (const entry of readdirSync(src, { withFileTypes: true })) {
+      const from = join(src, entry.name)
+      const to = join(dest, entry.name)
+      if (entry.isDirectory() || (entry.isSymbolicLink() && statSync(from).isDirectory())) {
+        copyTree(from, to)
+      } else {
+        copyFileSync(from, to)
+      }
+    }
+    return
+  }
+  mkdirSync(dirname(dest), { recursive: true })
+  copyFileSync(src, dest)
 }
 
 // rustc includes panic locations from dependencies even in optimized releases.
