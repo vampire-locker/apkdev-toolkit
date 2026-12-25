@@ -43,10 +43,23 @@ export function buildEnv(target, base = tools) {
       if (!isMac) vars.NSISDIR = nsis
     }
   }
-  // Windows environment variable names are case-insensitive.
-  const key = Object.keys(vars).find(k => k.toUpperCase() === 'PATH') || 'PATH'
-  vars[key] = [...path, vars[key]].filter(Boolean).join(delimiter)
+  // Windows environment variable names are case-insensitive; remove duplicate case variants.
+  let existing = ''
+  for (const key of Object.keys(vars)) {
+    if (key.toUpperCase() === 'PATH') {
+      if (!existing && vars[key]) existing = vars[key]
+      delete vars[key]
+    }
+  }
+  vars.PATH = [...path, existing].filter(Boolean).join(delimiter)
   return vars
+}
+
+export function systemTool(name) {
+  if (isMac) return '/usr/bin/' + name
+  const sysRoot = process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows'
+  const full = join(sysRoot, 'System32', name + '.exe')
+  return existsSync(full) ? full : name + '.exe'
 }
 
 // rustc includes panic locations from dependencies even in optimized releases.
@@ -77,10 +90,10 @@ export function releaseEnv(target, vars = buildEnv(target)) {
   return { ...vars, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f') }
 }
 
-export function probe(cmd, args, env = process.env, timeout = 20000) {
+export function probe(cmd, args, env = process.env, timeout = 20000, cwd = root) {
   try {
     return execFileSync(cmd, args, {
-      cwd: root, env, timeout, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      cwd, env, timeout, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()
   } catch (e) {
     if (e.code === 'ENOENT') throw new Error('找不到 ' + cmd)
@@ -104,7 +117,8 @@ export function checkPrerequisites() {
       throw new Error('未找到可用的 Xcode Command Line Tools，请运行 xcode-select --install 后重试。')
     }
   } else {
-    probe('tar.exe', ['--version'])
+    const sysRoot = process.env.SystemRoot || process.env.SYSTEMROOT || ''
+    probe(systemTool('tar'), ['--version'], process.env, 20000, sysRoot && existsSync(sysRoot) ? sysRoot : root)
   }
 }
 

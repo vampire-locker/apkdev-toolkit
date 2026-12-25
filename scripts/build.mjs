@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { buildEnv, checkPrerequisites, checksFor, isMac, mac, native, nsisArgs, releaseEnv, root, targetsFor, win } from './toolchain.mjs'
+import { buildEnv, checkPrerequisites, checksFor, isMac, mac, native, nsisArgs, releaseEnv, root, systemTool, targetsFor, win } from './toolchain.mjs'
 import { checkLocalPaths, copyNotices, signMac, windowsSigner, writeChecksums } from './release.mjs'
 
 const release = join(root, 'release')
@@ -80,7 +80,7 @@ function packageWin(stage) {
     defines.push('WEBVIEW_DLL=' + dll)
     run('zip', ['-q', '-X', join(stage, zip), ...files, 'WebView2Loader.dll'], { cwd: portable })
   } else {
-    run('tar.exe', ['-a', '-cf', join(stage, zip), ...files], { cwd: portable })
+    run(systemTool('tar'), ['-a', '-cf', join(stage, zip), ...files], { cwd: portable })
   }
   run('makensis', nsisArgs(defines), { vars: winEnv })
   checkLocalPaths(join(stage, setup), winEnv)

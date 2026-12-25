@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { ref } from 'vue'
 import zhCN from '../src/locales/zh-CN.js'
 import en from '../src/locales/en.js'
@@ -29,11 +30,11 @@ test('zh-CN and en locale dictionaries contain the exact same keys', () => {
 
 test('all static t(...) keys referenced in src/ exist in both locale dictionaries', () => {
   const valid = new Set(flattenKeys(zhCN))
-  const srcDir = new URL('../src/', import.meta.url)
+  const srcDir = fileURLToPath(new URL('../src', import.meta.url))
   const missing = []
   for (const name of readdirSync(srcDir)) {
     if (!name.endsWith('.vue') && !name.endsWith('.js')) continue
-    const text = readFileSync(join(srcDir.pathname, name), 'utf8')
+    const text = readFileSync(join(srcDir, name), 'utf8')
     for (const match of text.matchAll(/(?<![A-Za-z0-9_])t\(\s*['"]([a-zA-Z0-9_.-]+)['"]/g)) {
       const key = match[1]
       if (key.endsWith('.')) continue

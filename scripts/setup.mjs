@@ -9,7 +9,7 @@ import { basename, join } from 'node:path'
 import { installNsis } from './nsis.mjs'
 import {
   buildEnv, checkPrerequisites, checkRust, checksFor, hasStd, host, isMac, mac,
-  native, nsisArgs, probe, targetsFor, tools, win,
+  native, nsisArgs, probe, systemTool, targetsFor, tools, win,
 } from './toolchain.mjs'
 
 const rust = JSON.parse(readFileSync(new URL('./rust-dist.json', import.meta.url)))
@@ -25,7 +25,7 @@ async function download({ url, sha256, headers = [] }, file) {
     copyFileSync(join(cache, name), file)
   } else {
     console.log('下载 ' + url)
-    execFileSync(isMac ? '/usr/bin/curl' : 'curl.exe', [
+    execFileSync(systemTool('curl'), [
       '--disable', '--fail', '--silent', '--show-error', '--location',
       '--proto', '=https', '--proto-redir', '=https',
       '--retry', '2', '--connect-timeout', '30', '--max-time', '900',
@@ -39,7 +39,7 @@ async function download({ url, sha256, headers = [] }, file) {
 
 function extract(file, destination, ...args) {
   mkdirSync(destination, { recursive: true })
-  execFileSync(isMac ? '/usr/bin/tar' : 'tar.exe', ['-xf', file, '-C', destination, ...args], { stdio: 'inherit' })
+  execFileSync(systemTool('tar'), ['-xf', file, '-C', destination, ...args], { stdio: 'inherit' })
 }
 
 async function rustComponent(tmp, dest, name, target) {
@@ -123,7 +123,7 @@ async function install(name, targets, check) {
     check(tmp)
     return publish(dest, join(tools, name), check)
   } finally {
-    rmSync(tmp, { recursive: true, force: true })
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 }
 
@@ -150,7 +150,7 @@ function testLinkers(targets) {
       console.log('[验证通过] ' + target + (target === win ? ' 和 NSIS 安装模板' : ''))
     }
   } finally {
-    rmSync(tmp, { recursive: true, force: true })
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 }
 

@@ -8,7 +8,7 @@ import { buildEnv, checksFor, exe, hasStd, host, isMac, mac, root, targetsFor, w
 
 function temporary(t) {
   const dir = mkdtempSync(join(tmpdir(), 'apkdev 初始化 '))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   return dir
 }
 
@@ -32,8 +32,9 @@ test('private programs take precedence without modifying the parent environment'
     writeFileSync(join(dir, folder, 'bin', file + exe), '')
   }
   const env = buildEnv(win, dir)
-  const key = Object.keys(env).find(k => k.toUpperCase() === 'PATH')
-  const parts = env[key].split(delimiter)
+  const pathKeys = Object.keys(env).filter(k => k.toUpperCase() === 'PATH')
+  assert.equal(pathKeys.length, 1)
+  const parts = env[pathKeys[0]].split(delimiter)
   assert.equal(parts[0], join(dir, 'rust/bin'))
   assert.ok(parts.includes(join(dir, 'nsis/bin')))
   assert.equal(parts.includes(join(dir, 'llvm-mingw/bin')), isMac)
@@ -55,15 +56,20 @@ test('checking is read-only and a corrupt archive never replaces an existing too
   const dir = temporary(t)
   cpSync(join(root, 'scripts'), join(dir, 'scripts'), { recursive: true })
   symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'), 'junction')
+  assert.ok(existsSync(join(dir, 'node_modules', 'vite', 'package.json')))
   const env = { ...process.env, APKDEV_SETUP_CACHE: dir }
-  const key = Object.keys(env).find(k => k.toUpperCase() === 'PATH')
-  env[key] = isMac ? '/usr/bin:/bin' : join(env.SystemRoot, 'System32')
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'PATH') delete env[key]
+  }
+  const sysRoot = process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows'
+  env.PATH = isMac ? '/usr/bin:/bin' : join(sysRoot, 'System32')
   const run = (...args) => spawnSync(process.execPath, ['scripts/setup.mjs', ...args], {
     cwd: dir, encoding: 'utf8', env, timeout: 15000,
   })
   const check = run('--check')
-  assert.equal(check.status, 1)
-  assert.match(check.stdout, /需准备.*rust/)
+  const checkDetail = `status=${check.status} error=${check.error?.message || ''} stderr=${check.stderr}`
+  assert.equal(check.status, 1, checkDetail)
+  assert.match(check.stdout, /需准备.*rust/, checkDetail)
   assert.equal(existsSync(join(dir, 'tools')), false)
 
   const old = join(dir, 'tools/build/rust')
@@ -72,8 +78,9 @@ test('checking is read-only and a corrupt archive never replaces an existing too
   const { version } = JSON.parse(readFileSync(join(dir, 'scripts/rust-dist.json'), 'utf8'))
   writeFileSync(join(dir, 'rustc-' + version + '-' + host + '.tar.xz'), 'truncated')
   const bad = run()
-  assert.equal(bad.status, 1)
-  assert.match(bad.stderr, /SHA-256 校验失败/)
+  const badDetail = `status=${bad.status} error=${bad.error?.message || ''} stdout=${bad.stdout} stderr=${bad.stderr}`
+  assert.equal(bad.status, 1, badDetail)
+  assert.match(bad.stderr, /SHA-256 校验失败/, badDetail)
   assert.equal(readFileSync(join(old, 'keep'), 'utf8'), 'untouched')
   assert.deepEqual(readdirSync(join(dir, 'tools/build')), ['rust'])
 })
