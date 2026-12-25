@@ -108,7 +108,7 @@ fn disk_key(path: &Path) -> Result<String, String> {
             format!("Path is not valid UTF-8: {}", path.display()),
         )
     })?;
-    Ok(text.nfc().case_fold().collect())
+    Ok(text.replace('\\', "/").nfc().case_fold().collect())
 }
 
 #[derive(Default)]
@@ -264,6 +264,10 @@ mod tests {
 
     #[test]
     fn same_directory_names_and_occupied_suffixes() {
+        assert_eq!(
+            disk_key(Path::new(r"pkg\A.1.smali")).unwrap(),
+            disk_key(Path::new("pkg/a.1.smali")).unwrap()
+        );
         // Feed the original names separately so this runs on case-insensitive APFS too.
         let src = tempdir().unwrap();
         let mut plan = Plan::default();
