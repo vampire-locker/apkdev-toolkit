@@ -1,0 +1,12 @@
+{
+  "profiles": {
+    "release": {
+      "keystore": "keys/release.jks",
+      "alias": "release"
+    },
+    "channel": {
+      "keystore": "keys/channel.jks",
+      "alias": "channel_key"
+    }
+  }
+}

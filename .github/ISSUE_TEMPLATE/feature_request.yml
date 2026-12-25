@@ -1,0 +1,23 @@
+name: Feature Request / 功能建议
+description: Suggest an improvement or new capability for APKDev / 提交新功能或体验改进建议
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case / 使用场景与痛点
+      description: What workflow or problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望方案
+      description: How would you like APKDev to behave?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or Extra Context / 备选方案或补充说明（可选）
+      description: Any existing tools, CLI flags, or mockups for reference.

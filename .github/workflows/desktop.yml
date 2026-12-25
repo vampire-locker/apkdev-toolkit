@@ -1,0 +1,111 @@
+name: Desktop
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    name: Test and package ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: mac
+            runner: macos-15
+          - platform: win
+            runner: windows-2025
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Check package versions and tag
+        run: python -B .github/scripts/check_release.py versions
+      - run: npm ci
+      - run: node --test tests/*.test.mjs
+      - run: python -B -m unittest discover -s tests -v
+      - run: npm run setup -- ${{ matrix.platform }}
+      - run: npm run build:${{ matrix.platform }}
+      - name: Run native tests using the packaging toolchain
+        run: >-
+          node --input-type=module -e
+          "import {execFileSync} from 'node:child_process';
+          import {host, native, releaseEnv} from './scripts/toolchain.mjs';
+          execFileSync('cargo', ['test', '--release', '--locked', '--target', host, '--features', 'tauri/custom-protocol'],
+          {cwd:native, env:releaseEnv(host), stdio:'inherit'})"
+      - name: Test packaged CLI and check install contents
+        env:
+          APKDEV_CI_RUNNER: ${{ runner.environment }}
+        run: python -B .github/scripts/check_release.py smoke
+      - name: Upload tested packages
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v6
+        with:
+          name: apkdev-${{ matrix.platform }}
+          path: |
+            release/APKDev-*.zip
+            release/APKDev-*-Setup.exe
+            release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  draft:
+    name: Create draft release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # No checkout or execution of application code in this job.
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: apkdev-*
+          path: packages
+      - name: Collect and verify release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd packages/apkdev-mac && sha256sum --check --strict SHA256SUMS)
+          (cd packages/apkdev-win && sha256sum --check --strict SHA256SUMS)
+          mkdir dist
+          cp packages/apkdev-mac/APKDev-macOS-arm64.zip dist/
+          cp packages/apkdev-win/APKDev-Windows-x64-Setup.exe dist/
+          cp packages/apkdev-win/APKDev-Windows-x64.zip dist/
+          cd dist
+          sha256sum APKDev-macOS-arm64.zip APKDev-Windows-x64-Setup.exe APKDev-Windows-x64.zip > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+      - name: Create an unpublished draft for the existing tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --draft --title "APKDev $GITHUB_REF_NAME" --generate-notes \
+            APKDev-macOS-arm64.zip APKDev-Windows-x64-Setup.exe APKDev-Windows-x64.zip SHA256SUMS

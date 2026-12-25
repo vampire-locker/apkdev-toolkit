@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "APKDev local window",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:window:allow-start-dragging", "dialog:allow-open", "dialog:allow-save"]
+}

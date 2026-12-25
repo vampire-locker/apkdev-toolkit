@@ -1,0 +1,37 @@
+{
+  "name": "apkdev-toolkit",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Local-first desktop toolkit for inspecting, browsing, comparing, rebuilding, signing Android APKs, and capturing/analyzing device logs.",
+  "license": "MIT",
+  "homepage": "https://github.com/vampire-locker/apkdev-toolkit#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vampire-locker/apkdev-toolkit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/vampire-locker/apkdev-toolkit/issues"
+  },
+  "type": "module",
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "dev": "vite --port 1420 --strictPort",
+    "build": "vite build",
+    "build:mac": "node scripts/build.mjs mac",
+    "build:win": "node scripts/build.mjs win",
+    "build:all": "node scripts/build.mjs all",
+    "tauri": "tauri",
+    "desktop": "node scripts/tauri.mjs dev",
+    "bundle": "node scripts/tauri.mjs build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.8.0",
+    "@tauri-apps/plugin-dialog": "^2.4.0",
+    "vue": "^3.5.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "vite": "^7.3.8"
+  }
+}

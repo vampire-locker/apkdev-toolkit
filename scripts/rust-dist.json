@@ -1,0 +1,16 @@
+{
+  "version": "1.100.1",
+  "date": "2026-11-27",
+  "sha256": {
+    "rustc-aarch64-apple-darwin": "48a4996564c1abca4cc127fb6c4a074fa3f30a5a4e28541352410507dd994201",
+    "cargo-aarch64-apple-darwin": "cac3f5071773bce283547d7077c6503762d416f30eaf6cfdb0fca7664bd1887f",
+    "rust-std-aarch64-apple-darwin": "8095a1b29a4ea8cc9233515a47aacc7708c2ff79a5b9b914242ce4dff1627b84",
+    "rustc-x86_64-apple-darwin": "443b5a764d1d9ab3ccd3b21d21a9fb24068efa5165eb6e202c6b53277b50db7b",
+    "cargo-x86_64-apple-darwin": "fdca44fb047b4a105cdf507c5698fa880990d7130edeb7ba21dcf017c4c560ba",
+    "rust-std-x86_64-apple-darwin": "c3e882195d02fc6af0444a67e2929431f041d867ca1018a853acb61052108c4c",
+    "rustc-x86_64-pc-windows-msvc": "89d7f3846c892f5c025dfbb8b9a0291895cf51c80441b9e9e4a1139b7218ea6c",
+    "cargo-x86_64-pc-windows-msvc": "2b11b1e1838b7a4725d3a1c9a8ada9224725a288a7aefaa2f63a172f2428fc1c",
+    "rust-std-x86_64-pc-windows-msvc": "d0c5ef973943cc926f5d57716ffbaec82f94f30557da4607a668ba9b09b922a6",
+    "rust-std-x86_64-pc-windows-gnullvm": "3bb7db0c0ccd10dd6f4c4f15929d0a0f7552e6972a3957121c3252d69369d3d7"
+  }
+}

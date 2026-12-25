@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="310" viewBox="0 0 1080 310" role="img" aria-labelledby="title desc">
+  <title id="title">APKDev 合并 smali 的大小写冲突示例</title>
+  <desc id="desc">两个 DEX 目录中的 Log.smali 和 log.smali 合并后，第二个文件改名为 log.1.smali，保留两个类声明。</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill:#203c39; font-size:18px }
+    .title {font-size:22px;font-weight:650}
+    .mono {font-family:ui-monospace,Consolas,monospace;font-size:18px}
+    .label {font-size:16px;fill:#4f6d69}
+    .good {fill:#057463;font-weight:600}
+  </style>
+  <rect width="1080" height="310" rx="19" fill="#eef6f4"/>
+  <rect x="24" y="24" width="445" height="262" rx="14" fill="#fff" stroke="#cfdfdc"/>
+  <rect x="611" y="24" width="445" height="262" rx="14" fill="#fff" stroke="#cfdfdc"/>
+  <path d="M24 86H469M611 86H1056" stroke="#dfeae8"/>
+  <text x="48" y="64" class="title">原始工程</text>
+  <text x="446" y="63" text-anchor="end" class="label">两个 DEX 目录</text>
+  <text x="635" y="64" class="title">合并结果</text>
+  <text x="1032" y="63" text-anchor="end" class="good">保留 2 个类</text>
+  <g class="mono">
+    <text class="mono" x="48" y="127">smali/demo/Log.smali</text>
+    <text class="mono" x="48" y="215">smali_classes2/demo/log.smali</text>
+    <text class="mono" x="635" y="127">smali/demo/Log.smali</text>
+    <text class="mono" x="635" y="215">smali/demo/log<tspan class="good">.1</tspan>.smali</text>
+  </g>
+  <g>
+    <text class="label" x="48" y="160">Ldemo/Log;</text>
+    <text class="label" x="48" y="248">Ldemo/log;</text>
+    <text class="label" x="635" y="160">Ldemo/Log;</text>
+    <text class="label" x="635" y="248">Ldemo/log;</text>
+    <text x="1032" y="248" class="good" text-anchor="end">只改文件名</text>
+  </g>
+  <path d="M494 153h88m-15-15 15 15-15 15" fill="none" stroke="#097e70" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="540" y="196" class="label" text-anchor="middle">合并 smali</text>
+</svg>
