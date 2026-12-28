@@ -50,6 +50,7 @@ const env = provideEnvironment();
 const settingsSection = ref("appearance");
 const envStatus = env.status;
 const envTitle = computed(() => {
+  if (envStatus.value === "installing") return t("nav.envInstalling");
   if (envStatus.value === "ready") return t("nav.envReady");
   if (envStatus.value === "missing") return t("nav.envMissing");
   if (envStatus.value === "checking") return t("nav.envChecking");
@@ -734,7 +735,7 @@ onBeforeUnmount(() => {
         />
         <Environment
           v-else-if="active === 'environment'"
-          @busy="running = $event"
+          @navigate="navigate"
         />
       </KeepAlive>
       <ModelSettings

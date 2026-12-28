@@ -496,6 +496,7 @@ aside .active svg { color: var(--nav-active-ink); }
 .env-dot.ready { background: var(--success); }
 .env-dot.missing { background: var(--warn-ink); }
 .env-dot.checking { background: var(--muted-2); animation: pulse 1.2s ease-in-out infinite; }
+.env-dot.installing { background: #3b82f6; animation: pulse 1.2s ease-in-out infinite; }
 
 /* Desktop shell: scrollable stage + pinned bottom terminal drawer */
 main {

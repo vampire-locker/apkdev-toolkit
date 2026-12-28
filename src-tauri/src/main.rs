@@ -183,17 +183,49 @@ async fn run_task(
 
 #[tauri::command]
 async fn install_tool(
+    state: tauri::State<'_, setup::InstallState>,
     name: String,
     accepted_android_license: bool,
-    on_log: Channel<String>,
-) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        setup::install(&name, accepted_android_license, &|line| {
-            let _ = on_log.send(line.to_owned());
+    on_progress: Channel<setup::InstallProgress>,
+) -> Result<(), setup::InstallError> {
+    let flag = state.begin()?;
+    let flag_run = std::sync::Arc::clone(&flag);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        setup::install(&name, accepted_android_license, &flag_run, &|progress| {
+            let _ = on_progress.send(progress);
         })
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| setup::InstallError {
+        kind: "other",
+        summary: e.to_string(),
+        detail: e.to_string(),
+    });
+    state.finish(&flag);
+    result?
+}
+
+#[tauri::command]
+fn cancel_install(state: tauri::State<'_, setup::InstallState>) {
+    state.cancel();
+}
+
+#[tauri::command]
+async fn import_tool(name: String, path: String) -> Result<(), setup::InstallError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        setup::import_local(&name, std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| setup::InstallError {
+        kind: "other",
+        summary: e.to_string(),
+        detail: e.to_string(),
+    })?
+}
+
+#[tauri::command]
+fn open_component_download(name: String) -> Result<(), String> {
+    open_target(setup::component_download_page(&name)?)
 }
 
 #[tauri::command]
@@ -277,6 +309,7 @@ fn main() {
         .manage(models::stream::Generation::default())
         .manage(analysis::AnalysisState::default())
         .manage(analysis::Pending::default())
+        .manage(setup::InstallState::default())
         .on_webview_event(|webview, event| {
             if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 webview.state::<logcat::CaptureState>().remember_drop(paths);
@@ -292,6 +325,7 @@ fn main() {
             ) {
                 window.state::<logcat::CaptureState>().stop();
                 window.state::<models::stream::Generation>().stop();
+                window.state::<setup::InstallState>().cancel();
             }
         })
         .plugin(tauri_plugin_dialog::init())
@@ -340,6 +374,9 @@ fn main() {
             save_profile_template,
             run_task,
             install_tool,
+            cancel_install,
+            import_tool,
+            open_component_download,
             show_location
         ])
         .run(tauri::generate_context!())

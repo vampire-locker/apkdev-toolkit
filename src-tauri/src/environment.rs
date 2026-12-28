@@ -135,7 +135,22 @@ fn studio_sdks(base: &Path, home: &Path) -> Vec<PathBuf> {
     found
 }
 
+fn isolated_env() -> bool {
+    env::var("APKDEV_ISOLATED_ENV")
+        .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+}
+
 fn sdk_roots() -> Vec<Candidate> {
+    if isolated_env() {
+        return dirs::home_dir()
+            .map(|home| {
+                vec![
+                    (home.join(".apkdev/tools"), "APKDev"),
+                    (home.join(".apkdev"), "APKDev"),
+                ]
+            })
+            .unwrap_or_default();
+    }
     let mut roots = Vec::new();
     for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
         if let Some(path) = setting(var) {
@@ -183,6 +198,9 @@ fn java_homes() -> Vec<Candidate> {
     if let Some(home) = dirs::home_dir() {
         homes.push((home.join(".apkdev/runtime/java"), "APKDev"));
         homes.push((home.join(".apkdev/runtime/java/Contents/Home"), "APKDev"));
+        if isolated_env() {
+            return homes;
+        }
         if cfg!(target_os = "macos") {
             for base in [PathBuf::from("/Applications"), home.join("Applications")] {
                 for app in entries(&base, "Android Studio") {
@@ -226,6 +244,11 @@ fn java_homes() -> Vec<Candidate> {
 }
 
 fn apktool_folders() -> Vec<PathBuf> {
+    if isolated_env() {
+        return dirs::home_dir()
+            .map(|home| vec![home.join(".apkdev/tools/apktool")])
+            .unwrap_or_default();
+    }
     let mut dirs = Vec::new();
     if let Ok(exe) = env::current_exe() {
         if let Some(base) = exe.parent() {
@@ -262,28 +285,31 @@ fn companion(dir: &Path, name: &str) -> PathBuf {
 fn candidates(name: &str) -> Vec<Candidate> {
     let mut paths = Vec::new();
     let exe = executable(name);
-    if name == "apktool" {
-        if let Some(mut path) = setting("APKDEV_APKTOOL") {
-            if cfg!(windows) && matches!(extension(&path).as_str(), "bat" | "cmd") {
-                path.set_file_name("apktool.jar");
+    let isolated = isolated_env();
+    if !isolated {
+        if name == "apktool" {
+            if let Some(mut path) = setting("APKDEV_APKTOOL") {
+                if cfg!(windows) && matches!(extension(&path).as_str(), "bat" | "cmd") {
+                    path.set_file_name("apktool.jar");
+                }
+                return vec![(path, "APKDEV_APKTOOL")];
             }
-            return vec![(path, "APKDEV_APKTOOL")];
         }
-    }
-    if name == "java" {
-        if let Some(home) = setting("JAVA_HOME") {
-            paths.push((home.join("bin").join(&exe), "JAVA_HOME"));
+        if name == "java" {
+            if let Some(home) = setting("JAVA_HOME") {
+                paths.push((home.join("bin").join(&exe), "JAVA_HOME"));
+            }
         }
-    }
-    for dir in search_path() {
-        let path = dir.join(&exe);
-        // The macOS system launcher may open an installation prompt. Prefer real JVMs.
-        if cfg!(target_os = "macos") && path == Path::new("/usr/bin/java") {
-            continue;
-        }
-        paths.push((path, "PATH"));
-        if cfg!(windows) && matches!(name, "apksigner" | "apktool") {
-            paths.push((companion(&dir, name), "PATH"));
+        for dir in search_path() {
+            let path = dir.join(&exe);
+            // The macOS system launcher may open an installation prompt. Prefer real JVMs.
+            if cfg!(target_os = "macos") && path == Path::new("/usr/bin/java") {
+                continue;
+            }
+            paths.push((path, "PATH"));
+            if cfg!(windows) && matches!(name, "apksigner" | "apktool") {
+                paths.push((companion(&dir, name), "PATH"));
+            }
         }
     }
     match name {
@@ -291,9 +317,11 @@ fn candidates(name: &str) -> Vec<Candidate> {
             for (root, source) in sdk_roots() {
                 paths.push((root.join("platform-tools").join(&exe), source));
             }
-            for prefix in ["/opt/homebrew/bin", "/usr/local/bin"] {
-                if cfg!(target_os = "macos") {
-                    paths.push((Path::new(prefix).join("adb"), "Homebrew"));
+            if !isolated {
+                for prefix in ["/opt/homebrew/bin", "/usr/local/bin"] {
+                    if cfg!(target_os = "macos") {
+                        paths.push((Path::new(prefix).join("adb"), "Homebrew"));
+                    }
                 }
             }
         }
@@ -335,19 +363,19 @@ fn candidates(name: &str) -> Vec<Candidate> {
 fn hint(name: &str) -> &'static str {
     match name {
         "adb" => i18n::tr(
-            "请在运行环境中安装 Android SDK Platform-Tools，或将 adb 加入 PATH。",
+            "可在运行环境一键安装 Android SDK Platform-Tools，或将 adb 加入 PATH。",
             "Install Android SDK Platform-Tools in Environment, or add adb to PATH.",
         ),
         "java" => i18n::tr(
-            "安装 JDK 17+ 或 Android Studio 自带的 JBR，也可设置 JAVA_HOME。",
-            "Install JDK 17+ (or Android Studio JBR), or set JAVA_HOME.",
+            "可在运行环境一键安装 Java，或手动安装 JDK 17+ / 设置 JAVA_HOME。",
+            "Install Java in Environment, install JDK 17+ manually, or set JAVA_HOME.",
         ),
         "apktool" => i18n::tr(
-            "将官方 apktool.jar 放到 ~/.apkdev/tools/apktool/，或设置 APKDEV_APKTOOL。",
-            "Install Apktool in Environment, place apktool.jar in ~/.apkdev/tools/apktool/, or set APKDEV_APKTOOL.",
+            "可在运行环境一键安装或导入本地 apktool.jar，也可放置到 ~/.apkdev/tools/apktool/。",
+            "Install Apktool or import a local apktool.jar in Environment, or place it in ~/.apkdev/tools/apktool/.",
         ),
         _ => i18n::tr(
-            "在 SDK Manager 中安装 Android SDK Build-Tools 35.0.0 或更新版本。自定义 SDK 可设置 ANDROID_HOME。",
+            "可在运行环境一键安装 Android Build-Tools，或在 SDK Manager 安装 35.0.0+。",
             "Install Android SDK Build-Tools 35.0.0+ in Environment or SDK Manager, or set ANDROID_HOME.",
         ),
     }

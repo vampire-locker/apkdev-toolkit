@@ -1,7 +1,7 @@
 {
   "name": "apkdev-toolkit",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Local-first desktop toolkit for inspecting, browsing, comparing, rebuilding, signing Android APKs, and capturing/analyzing device logs.",
   "license": "MIT",
   "homepage": "https://github.com/vampire-locker/apkdev-toolkit#readme",

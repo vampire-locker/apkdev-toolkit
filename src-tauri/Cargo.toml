@@ -1,6 +1,6 @@
 [package]
 name = "apkdev"
-version = "1.0.0"
+version = "1.0.1"
 description = "Local-first Android APK inspection, browsing, diffing, signing, and log analysis toolkit"
 license = "MIT"
 repository = "https://github.com/vampire-locker/apkdev-toolkit"

@@ -3,6 +3,15 @@
 All notable changes to **APKDev** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-28
+
+### Improved
+- **One-Click Batch Environment Setup**: Added an **Install All Missing** action in **Environment** with a unified confirmation dialog (including a single Android SDK license prompt), dependency-ordered background queue (`Java → Apktool → Platform-Tools → Build-Tools`), and automatic availability re-check immediately after each component finishes installing.
+- **Non-Blocking Background Downloads with Live Progress**: Moved installation state into the shared environment store so the sidebar and all other tools remain fully usable during downloads; added per-card progress bars with live downloaded/total MB, transfer speed (MB/s), retry counter, inline cancel/remove controls, and a pulsing sidebar status dot.
+- **Proxy-Aware Resilient Component Downloads**: Component downloads (`setup.rs`) now honor **Settings → General → Network Proxy** (automatic macOS `scutil` / Windows Registry system proxy detection, manual proxy, or direct), retry transient failures up to 3 times with HTTP Range resume (`-C -`), `--http1.1` retry fallback, and stalled-connection timeouts — resolving GitHub `curl (28)/(56)` failures for Apktool and Java.
+- **Beginner-Friendly Error Guidance & Local Package Import**: Replaced cryptic raw `curl` failures with plain-language diagnostics and collapsible technical details; failed cards provide direct **Retry**, **Proxy Settings**, **Official Download**, and **Import Local File** actions (supporting validated local `apktool*.jar` and official SDK/JRE archives without editing environment variables).
+- **Clean-Environment Testing Support**: Added `APKDEV_ISOLATED_ENV=1` opt-in discovery isolation (restricting tool lookup strictly to `$HOME/.apkdev/`) for testing fresh-machine onboarding locally.
+
 ## [1.0.0] - 2026-12-25
 
 First public open-source release of **APKDev** (macOS & Windows desktop app + native CLI + standalone Python smali-merge utility).

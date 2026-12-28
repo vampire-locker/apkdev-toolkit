@@ -9,7 +9,7 @@ export function formatPlatform(os, arch) {
 }
 
 export function formatDiagnostics({
-  version = '1.0.0',
+  version = '1.0.1',
   os = '',
   arch = '',
   theme = 'system',
