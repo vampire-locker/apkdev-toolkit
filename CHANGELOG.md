@@ -3,6 +3,15 @@
 All notable changes to **APKDev** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-28
+
+### Added
+- **AI-Assisted APK Diff Risk Analysis**: Added an optional **AI Risk Review** workflow in **Compare APKs** with a pre-send review dialog (path-sanitized diff summary, editable prompt & context, token estimate, and 4 quick audit templates), streaming Markdown analysis, multi-turn follow-up Q&A, and automatic inclusion of AI review turns when exporting Markdown diff reports.
+- **Android Project Environment Doctor**: Added a read-only **Project Doctor** tab inside **Environment** that scans local JDKs, Android Studio installations, and Android SDKs (Platforms, Build-Tools, NDKs), parses optional Android project files (`gradle-wrapper.properties`, `libs.versions.toml`, `build.gradle(.kts)`, `settings.gradle(.kts)`, `local.properties`), and checks AGP ↔ Gradle ↔ JDK ↔ `compileSdk` ↔ NDK 16 KB compatibility with copyable fix suggestions.
+- **Browse APK Preview Search & Decoded XML Export**: Added case-insensitive in-preview keyword search (`⌘F` / `Ctrl+F`, `Enter` / `Shift+Enter` match navigation, hit counter, and highlighted scrolling) plus full untruncated UTF-8 **Export Decoded XML** (`.decoded.xml`) for compiled Android binary XML entries.
+- **In-App Check for Updates**: Added manual **Check for Updates** in **Settings → About** with SemVer comparison, Markdown release notes preview, platform-matched installer & `SHA256SUMS` links, strict official GitHub URL allowlist validation, proxy support, and automatic fallback to `github.com/.../releases/latest` when `api.github.com` hits shared-IP rate limits.
+- **Busy-State Exit Protection**: Added an in-app confirmation dialog when closing the window or quitting (`⌘Q` / `Alt+F4`) while background component installs, live log captures, APK tasks, or AI generations are actively running (idle closes remain immediate without interruption).
+
 ## [1.0.1] - 2026-12-28
 
 ### Improved

@@ -3,12 +3,15 @@ import { test } from 'node:test'
 import {
   buildDirectoryView,
   compressionRatio,
+  decodedXmlFileName,
   filterEntries,
+  findTextMatches,
   formatBytes,
   formatJsonPreview,
   formatSignedBytes,
   isPreviewablePath,
   sortEntries,
+  splitHighlightedSegments,
 } from '../src/apkBrowse.js'
 
 const sampleEntries = [
@@ -75,4 +78,28 @@ test('isPreviewablePath and formatJsonPreview detect previewable text/images and
   assert.equal(formatJsonPreview('{"a":1}'), '{\n  "a": 1\n}')
   assert.equal(formatJsonPreview('plain text'), null)
   assert.equal(formatJsonPreview('{broken'), null)
+})
+
+test('findTextMatches, splitHighlightedSegments, and decodedXmlFileName support in-preview search and XML export', () => {
+  const text = '<manifest package="com.Demo.app"><uses-permission android:name="android.permission.CAMERA" /><activity android:name="com.demo.Main" /></manifest>'
+  const { matches, capped } = findTextMatches(text, 'DEMO')
+  assert.equal(capped, false)
+  assert.equal(matches.length, 2)
+  assert.equal(text.slice(matches[0].start, matches[0].end), 'Demo')
+  assert.equal(text.slice(matches[1].start, matches[1].end), 'demo')
+
+  const segs = splitHighlightedSegments(text, matches, 1)
+  assert.equal(segs.map(s => s.text).join(''), text)
+  const hitSegs = segs.filter(s => s.matchIndex >= 0)
+  assert.equal(hitSegs.length, 2)
+  assert.equal(hitSegs[0].active, false)
+  assert.equal(hitSegs[1].active, true)
+
+  const limited = findTextMatches('aaaaaa', 'a', 3)
+  assert.equal(limited.matches.length, 3)
+  assert.equal(limited.capped, true)
+
+  assert.equal(decodedXmlFileName('AndroidManifest.xml'), 'AndroidManifest.decoded.xml')
+  assert.equal(decodedXmlFileName('res/layout/activity_main.xml'), 'activity_main.decoded.xml')
+  assert.equal(decodedXmlFileName('assets/raw'), 'raw.decoded.xml')
 })

@@ -3,6 +3,7 @@ import { computed, onActivated, onMounted, ref } from 'vue'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import Icon from './Icon.vue'
+import ProjectDoctor from './ProjectDoctor.vue'
 import { capabilityLabel } from './alignment'
 import { useEnvironment } from './environment'
 import { useT } from './i18n'
@@ -10,6 +11,7 @@ import { useT } from './i18n'
 const emit = defineEmits(['navigate'])
 const { t, locale } = useT()
 const env = useEnvironment()
+const activeTab = ref('tools')
 
 const packageList = [
   {
@@ -290,9 +292,9 @@ onActivated(() => {
   <header>
     <div>
       <h1>{{ t('environment.title') }}</h1>
-      <p>{{ t('environment.subtitle') }}</p>
+      <p>{{ activeTab === 'tools' ? t('environment.subtitle') : t('projectDoctor.subtitle') }}</p>
     </div>
-    <div class="header-actions">
+    <div v-if="activeTab === 'tools'" class="header-actions">
       <button
         v-if="missingGroups.length > 1"
         class="primary"
@@ -307,6 +309,31 @@ onActivated(() => {
       </button>
     </div>
   </header>
+
+  <div class="env-tabs" role="tablist" :aria-label="t('environment.tabsLabel')">
+    <button
+      type="button"
+      role="tab"
+      :aria-selected="activeTab === 'tools'"
+      :class="{ active: activeTab === 'tools' }"
+      @click="activeTab = 'tools'"
+    >
+      <Icon name="tools" :size="15" />{{ t('environment.tabTools') }}
+    </button>
+    <button
+      type="button"
+      role="tab"
+      :aria-selected="activeTab === 'project'"
+      :class="{ active: activeTab === 'project' }"
+      @click="activeTab = 'project'"
+    >
+      <Icon name="verify" :size="15" />{{ t('environment.tabProject') }}
+    </button>
+  </div>
+
+  <ProjectDoctor v-if="activeTab === 'project'" />
+
+  <template v-else>
 
   <p v-if="env.error.value" class="notice error" role="alert">{{ env.error.value }}</p>
 
@@ -442,6 +469,7 @@ onActivated(() => {
       </div>
     </div>
   </section>
+  </template>
 
   <dialog ref="dialog" class="install-dialog" aria-labelledby="download-title">
     <div v-if="pendingList.length">
@@ -511,7 +539,31 @@ onActivated(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex: none;
+  flex-wrap: nowrap;
+}
+.env-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--seg-bg);
+  align-self: flex-start;
+}
+.env-tabs button {
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--seg-ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+.env-tabs button.active {
+  background: var(--seg-active-bg);
+  color: var(--seg-active-ink);
+  box-shadow: var(--seg-active-shadow);
 }
 .card-actions {
   display: flex;

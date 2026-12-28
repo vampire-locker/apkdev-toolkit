@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildDiffMarkdown, filterDiffEntries } from '../src/apkDiff.js'
+import { buildDiffAiContext, buildDiffMarkdown, filterDiffEntries } from '../src/apkDiff.js'
 
 const sampleDiff = {
   basePath: '/tmp/app-1.0.apk',
@@ -56,4 +56,24 @@ test('buildDiffMarkdown renders complete bilingual reports with certificate warn
   assert.match(en, /Added Permissions/)
   assert.match(en, /Signing certificate or status changed/)
   assert.match(en, /classes\.dex/)
+})
+
+test('buildDiffAiContext strips local paths, includes 16 KB ELF diff, and buildDiffMarkdown appends AI turns', () => {
+  const withElf = {
+    ...sampleDiff,
+    basePath: '/Users/secret/builds/app-1.0.apk',
+    targetPath: '/Users/secret/builds/app-1.1.apk',
+    baseElf: { status: 'passed', summary: { libs64: 1, misaligned64: 0 }, misalignedPaths: [] },
+    targetElf: { status: 'misaligned', summary: { libs64: 2, misaligned64: 1 }, misalignedPaths: ['lib/arm64-v8a/libextra.so'] },
+  }
+  const ctx = buildDiffAiContext(withElf, 'zh-CN')
+  assert.doesNotMatch(ctx, /\/Users\/secret/)
+  assert.match(ctx, /app-1\.0\.apk/)
+  assert.match(ctx, /新增未对齐/)
+  assert.match(ctx, /lib\/arm64-v8a\/libextra\.so/)
+  assert.match(ctx, /POST_NOTIFICATIONS/)
+
+  const report = buildDiffMarkdown(withElf, 'en', [{ question: 'Risk check', answer: 'Certificate changed.' }])
+  assert.match(report, /## AI Risk & Attribution Review/)
+  assert.match(report, /Certificate changed\./)
 })

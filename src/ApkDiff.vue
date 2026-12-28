@@ -1,10 +1,17 @@
 <script setup>
-import { computed, ref, watch } from "vue";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { computed, nextTick, ref, watch } from "vue";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { basename } from "./actions";
 import { formatBytes, formatSignedBytes } from "./apkBrowse";
-import { buildDiffMarkdown, filterDiffEntries } from "./apkDiff";
+import {
+  buildDiffAiContext,
+  buildDiffMarkdown,
+  filterDiffEntries,
+} from "./apkDiff";
+import { copyText } from "./clipboard";
+import { blocks, inline } from "./markdown";
+import { estimateTokens, listConfiguredModels, modelName } from "./models";
 import DropArt from "./DropArt.vue";
 import Icon from "./Icon.vue";
 import { useT } from "./i18n";
@@ -12,7 +19,7 @@ import { useT } from "./i18n";
 const props = defineProps({
   dragging: { type: Boolean, default: false },
 });
-const emit = defineEmits(["busy"]);
+const emit = defineEmits(["busy", "navigate"]);
 const { t, locale } = useT();
 
 const basePath = ref("");
@@ -27,6 +34,200 @@ const statusFilter = ref("all");
 const categoryFilter = ref("all");
 const query = ref("");
 const pageLimit = ref(200);
+
+// AI diff risk review state
+const aiDialog = ref();
+const aiModels = ref([]);
+const aiLoadingModels = ref(false);
+const aiSelectedKey = ref("");
+const aiPrompt = ref("");
+const aiDraftSummary = ref("");
+const aiSentSummary = ref("");
+const aiTurns = ref([]);
+const aiStreaming = ref(false);
+const aiStreamAnswer = ref("");
+const aiStreamQuestion = ref("");
+const aiError = ref("");
+const aiUsage = ref(null);
+const aiFollowup = ref("");
+const aiCopied = ref(false);
+const aiPanelRef = ref();
+let aiCopyTimer;
+let aiRunToken = 0;
+
+function openModal(el) {
+  const node = el && typeof el.showModal === "function" ? el : el?.value;
+  if (node && !node.open) node.showModal();
+}
+function closeModal(el) {
+  const node = el && typeof el.close === "function" ? el : el?.value;
+  if (node?.open) node.close();
+}
+
+const aiSelectedRow = computed(
+  () => aiModels.value.find((r) => r.key === aiSelectedKey.value) || aiModels.value[0] || null,
+);
+
+const aiDraftBytes = computed(() => new TextEncoder().encode(aiDraftSummary.value || "").length);
+const aiDraftTokens = computed(() => estimateTokens((aiDraftSummary.value || "") + "\n" + (aiPrompt.value || "")));
+
+const aiQuickPrompts = computed(() => [
+  { key: "full", label: t("diff.aiPromptFullLabel"), text: t("diff.aiPromptFullText") },
+  { key: "perm", label: t("diff.aiPromptPermLabel"), text: t("diff.aiPromptPermText") },
+  { key: "size", label: t("diff.aiPromptSizeLabel"), text: t("diff.aiPromptSizeText") },
+  { key: "brief", label: t("diff.aiPromptBriefLabel"), text: t("diff.aiPromptBriefText") },
+]);
+
+const aiFollowupChips = computed(() => [
+  t("diff.aiFollowupPerm"),
+  t("diff.aiFollowupSize"),
+  t("diff.aiFollowupBrief"),
+]);
+
+function modelOptionLabel(row) {
+  const name = modelName(row.model);
+  const label = row.label || row.id;
+  return name.toLowerCase().includes(label.toLowerCase()) ? name : `${name} · ${label}`;
+}
+
+function resetAi() {
+  if (aiStreaming.value) {
+    void stopAi();
+  }
+  aiTurns.value = [];
+  aiStreamAnswer.value = "";
+  aiStreamQuestion.value = "";
+  aiError.value = "";
+  aiUsage.value = null;
+  aiFollowup.value = "";
+  aiSentSummary.value = "";
+}
+
+async function openAiReview() {
+  if (!result.value || loading.value) return;
+  if (!isTauri()) {
+    error.value = t("workspace.desktopOnlyFileError");
+    return;
+  }
+  aiError.value = "";
+  aiDraftSummary.value = aiSentSummary.value || buildDiffAiContext(result.value, locale.value);
+  if (!aiPrompt.value.trim()) {
+    aiPrompt.value = t("diff.aiPromptFullText");
+  }
+  aiLoadingModels.value = true;
+  openModal(aiDialog);
+  try {
+    const { rows } = await listConfiguredModels();
+    aiModels.value = rows;
+    if (rows.length && !rows.some((r) => r.key === aiSelectedKey.value)) {
+      aiSelectedKey.value = rows[0].key;
+    }
+  } catch (e) {
+    aiError.value = String(e);
+  } finally {
+    aiLoadingModels.value = false;
+  }
+}
+
+function goConfigureModels() {
+  closeModal(aiDialog);
+  emit("navigate", "settings", "models");
+}
+
+async function runAiTurn(questionText, summaryText, historyTurns) {
+  const row = aiSelectedRow.value;
+  if (!row || aiStreaming.value) return;
+  const q = String(questionText || "").trim();
+  const s = String(summaryText || "").trim();
+  if (!q || !s) return;
+
+  const token = ++aiRunToken;
+  aiStreaming.value = true;
+  aiStreamQuestion.value = q;
+  aiStreamAnswer.value = "";
+  aiError.value = "";
+  emit("busy", true);
+  await nextTick();
+  aiPanelRef.value?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  try {
+    const onChunk = new Channel();
+    onChunk.onmessage = (chunk) => {
+      if (token !== aiRunToken) return;
+      aiStreamAnswer.value += chunk;
+    };
+    const reply = await invoke("analyze_diff", {
+      provider: row.id,
+      endpoint: row.endpoint || null,
+      model: row.model,
+      diffSummary: s,
+      history: historyTurns,
+      question: q,
+      locale: locale.value,
+      onChunk,
+    });
+    if (token !== aiRunToken) return;
+    aiTurns.value = [
+      ...historyTurns,
+      { question: q, answer: reply?.answer || aiStreamAnswer.value },
+    ];
+    if (reply?.usage) aiUsage.value = reply.usage;
+    aiStreamAnswer.value = "";
+    aiStreamQuestion.value = "";
+  } catch (e) {
+    if (token === aiRunToken) {
+      aiError.value = String(e);
+    }
+  } finally {
+    if (token === aiRunToken) {
+      aiStreaming.value = false;
+      emit("busy", false);
+    }
+  }
+}
+
+async function startAiReview() {
+  if (!aiSelectedRow.value || !aiPrompt.value.trim() || !aiDraftSummary.value.trim()) return;
+  aiSentSummary.value = aiDraftSummary.value.trim();
+  const prompt = aiPrompt.value.trim();
+  aiTurns.value = [];
+  aiUsage.value = null;
+  closeModal(aiDialog);
+  await runAiTurn(prompt, aiSentSummary.value, []);
+}
+
+async function sendFollowup(text = null) {
+  const q = String(text ?? aiFollowup.value).trim();
+  if (!q || aiStreaming.value || !aiSentSummary.value) return;
+  aiFollowup.value = "";
+  await runAiTurn(q, aiSentSummary.value, aiTurns.value);
+}
+
+async function stopAi() {
+  if (!aiStreaming.value) return;
+  try {
+    await invoke("stop_generation");
+  } catch {
+    /* ignore */
+  }
+}
+
+async function copyAiResult() {
+  const md = aiTurns.value
+    .map((turn) => `### ${turn.question}\n\n${turn.answer}`)
+    .join("\n\n---\n\n");
+  if (!md) return;
+  clearTimeout(aiCopyTimer);
+  try {
+    await copyText(md);
+    aiCopied.value = true;
+    aiCopyTimer = setTimeout(() => {
+      aiCopied.value = false;
+    }, 1500);
+  } catch {
+    aiError.value = t("resultPanel.copyFailed");
+  }
+}
 
 watch([statusFilter, categoryFilter, query], () => {
   pageLimit.value = 200;
@@ -143,6 +344,7 @@ async function runCompare() {
   error.value = "";
   notice.value = "";
   exportedPath.value = "";
+  resetAi();
   emit("busy", true);
   try {
     result.value = await invoke("diff_apks", {
@@ -177,7 +379,7 @@ async function exportReport() {
       filters: [{ name: "Markdown", extensions: ["md"] }],
     });
     if (!dest) return;
-    const markdown = buildDiffMarkdown(result.value, locale.value);
+    const markdown = buildDiffMarkdown(result.value, locale.value, aiTurns.value);
     const saved = await invoke("export_diff_report", {
       path: dest,
       content: markdown,
@@ -221,15 +423,24 @@ function elfStatusLabel(side) {
       <h1>{{ t("actions.diff.label") }}</h1>
       <p>{{ t("actions.diff.desc") }}</p>
     </div>
-    <button
-      v-if="result"
-      type="button"
-      class="secondary"
-      :disabled="loading"
-      @click="exportReport"
-    >
-      <Icon name="down" :size="15" />{{ t("diff.exportMarkdown") }}
-    </button>
+    <div v-if="result" class="header-actions">
+      <button
+        type="button"
+        class="secondary"
+        :disabled="loading || aiStreaming"
+        @click="openAiReview"
+      >
+        <Icon name="spark" :size="15" />{{ t("diff.aiReviewBtn") }}
+      </button>
+      <button
+        type="button"
+        class="secondary"
+        :disabled="loading"
+        @click="exportReport"
+      >
+        <Icon name="down" :size="15" />{{ t("diff.exportMarkdown") }}
+      </button>
+    </div>
   </header>
 
   <section
@@ -389,6 +600,180 @@ function elfStatusLabel(side) {
         <span class="kpi-sub"
           >{{ t("diff.baseShort") }}: {{ elfStatusLabel(result.baseElf) }}</span
         >
+      </div>
+    </section>
+
+    <section
+      v-if="aiTurns.length || aiStreaming || aiError"
+      ref="aiPanelRef"
+      class="panel section-card ai-card"
+    >
+      <div class="row section-head">
+        <div class="ai-head-left">
+          <h2><Icon name="spark" :size="15" /> {{ t("diff.aiHeading") }}</h2>
+          <span v-if="aiSelectedRow" class="ai-pill">{{ modelOptionLabel(aiSelectedRow) }}</span>
+          <span v-if="aiUsage" class="ai-pill mono">
+            {{ (aiUsage.input + aiUsage.output).toLocaleString() }} Token
+          </span>
+        </div>
+        <div class="ai-head-actions">
+          <button
+            v-if="aiStreaming"
+            type="button"
+            class="secondary compact-btn"
+            @click="stopAi"
+          >
+            <Icon name="stop" :size="13" />{{ t("common.stop") }}
+          </button>
+          <template v-else>
+            <button
+              v-if="aiTurns.length"
+              type="button"
+              class="secondary compact-btn"
+              @click="copyAiResult"
+            >
+              <Icon :name="aiCopied ? 'check' : 'copy'" :size="14" />{{
+                aiCopied ? t("common.copied") : t("common.copy")
+              }}
+            </button>
+            <button
+              type="button"
+              class="secondary compact-btn"
+              @click="openAiReview"
+            >
+              {{ t("diff.aiReopenReview") }}
+            </button>
+            <button
+              type="button"
+              class="link compact-btn"
+              @click="resetAi"
+            >
+              {{ t("common.clear") }}
+            </button>
+          </template>
+        </div>
+      </div>
+
+      <div class="ai-body">
+        <p v-if="aiError" class="notice error" role="alert">{{ aiError }}</p>
+
+        <div v-for="(turn, idx) in aiTurns" :key="idx" class="ai-turn">
+          <div class="ai-q">{{ turn.question }}</div>
+          <div class="ai-md">
+            <template v-for="(blk, bi) in blocks(turn.answer)" :key="bi">
+              <pre v-if="blk.tag === 'pre'" class="md-pre"><code>{{ blk.text }}</code></pre>
+              <table v-else-if="blk.tag === 'table'" class="md-table">
+                <thead>
+                  <tr>
+                    <th v-for="(cell, ci) in blk.rows[0]" :key="ci">
+                      <template v-for="(tok, ti) in inline(cell)" :key="ti">
+                        <code v-if="tok.tag === 'code'">{{ tok.text }}</code>
+                        <strong v-else-if="tok.tag === 'strong'">{{ tok.text }}</strong>
+                        <em v-else-if="tok.tag === 'em'">{{ tok.text }}</em>
+                        <template v-else>{{ tok.text }}</template>
+                      </template>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(r, ri) in blk.rows.slice(1)" :key="ri">
+                    <td v-for="(cell, ci) in r" :key="ci">
+                      <template v-for="(tok, ti) in inline(cell)" :key="ti">
+                        <code v-if="tok.tag === 'code'">{{ tok.text }}</code>
+                        <strong v-else-if="tok.tag === 'strong'">{{ tok.text }}</strong>
+                        <em v-else-if="tok.tag === 'em'">{{ tok.text }}</em>
+                        <template v-else>{{ tok.text }}</template>
+                      </template>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              <ul v-else-if="blk.tag === 'ul'">
+                <li v-for="(li, lii) in blk.items" :key="lii">
+                  <template v-for="(tok, ti) in inline(li)" :key="ti">
+                    <code v-if="tok.tag === 'code'">{{ tok.text }}</code>
+                    <strong v-else-if="tok.tag === 'strong'">{{ tok.text }}</strong>
+                    <em v-else-if="tok.tag === 'em'">{{ tok.text }}</em>
+                    <template v-else>{{ tok.text }}</template>
+                  </template>
+                </li>
+              </ul>
+              <ol v-else-if="blk.tag === 'ol'">
+                <li v-for="(li, lii) in blk.items" :key="lii">
+                  <template v-for="(tok, ti) in inline(li)" :key="ti">
+                    <code v-if="tok.tag === 'code'">{{ tok.text }}</code>
+                    <strong v-else-if="tok.tag === 'strong'">{{ tok.text }}</strong>
+                    <em v-else-if="tok.tag === 'em'">{{ tok.text }}</em>
+                    <template v-else>{{ tok.text }}</template>
+                  </template>
+                </li>
+              </ol>
+              <blockquote v-else-if="blk.tag === 'blockquote'">{{ blk.text }}</blockquote>
+              <hr v-else-if="blk.tag === 'hr'" />
+              <component :is="blk.tag" v-else>
+                <template v-for="(tok, ti) in inline(blk.text)" :key="ti">
+                  <code v-if="tok.tag === 'code'">{{ tok.text }}</code>
+                  <strong v-else-if="tok.tag === 'strong'">{{ tok.text }}</strong>
+                  <em v-else-if="tok.tag === 'em'">{{ tok.text }}</em>
+                  <template v-else>{{ tok.text }}</template>
+                </template>
+              </component>
+            </template>
+          </div>
+        </div>
+
+        <div v-if="aiStreaming" class="ai-turn">
+          <div class="ai-q">{{ aiStreamQuestion }}</div>
+          <div v-if="aiStreamAnswer" class="ai-md">
+            <template v-for="(blk, bi) in blocks(aiStreamAnswer)" :key="bi">
+              <pre v-if="blk.tag === 'pre'" class="md-pre"><code>{{ blk.text }}</code></pre>
+              <ul v-else-if="blk.tag === 'ul'">
+                <li v-for="(li, lii) in blk.items" :key="lii">{{ li }}</li>
+              </ul>
+              <ol v-else-if="blk.tag === 'ol'">
+                <li v-for="(li, lii) in blk.items" :key="lii">{{ li }}</li>
+              </ol>
+              <component :is="blk.tag" v-else>
+                <template v-for="(tok, ti) in inline(blk.text)" :key="ti">
+                  <code v-if="tok.tag === 'code'">{{ tok.text }}</code>
+                  <strong v-else-if="tok.tag === 'strong'">{{ tok.text }}</strong>
+                  <em v-else-if="tok.tag === 'em'">{{ tok.text }}</em>
+                  <template v-else>{{ tok.text }}</template>
+                </template>
+              </component>
+            </template>
+          </div>
+          <p v-else class="hint">{{ t("diff.aiStreaming") }}</p>
+        </div>
+
+        <div v-if="aiTurns.length && !aiStreaming" class="ai-followup">
+          <div class="ai-chips">
+            <button
+              v-for="chip in aiFollowupChips"
+              :key="chip"
+              type="button"
+              class="pill"
+              @click="sendFollowup(chip)"
+            >
+              {{ chip }}
+            </button>
+          </div>
+          <form class="ai-followup-form" @submit.prevent="sendFollowup()">
+            <input
+              v-model="aiFollowup"
+              type="text"
+              :placeholder="t('diff.aiFollowupPlaceholder')"
+              :aria-label="t('diff.aiFollowupPlaceholder')"
+            />
+            <button
+              type="submit"
+              class="primary compact-btn"
+              :disabled="!aiFollowup.trim()"
+            >
+              {{ t("chat.send") }}
+            </button>
+          </form>
+        </div>
       </div>
     </section>
 
@@ -639,6 +1024,109 @@ function elfStatusLabel(side) {
       </div>
     </section>
   </template>
+
+  <dialog ref="aiDialog" class="ai-review-dialog" aria-labelledby="diff-ai-title">
+    <div class="ai-dialog-body">
+      <div class="row ai-dialog-head">
+        <h2 id="diff-ai-title">{{ t("diff.aiDialogTitle") }}</h2>
+        <button
+          type="button"
+          class="icon-close"
+          :aria-label="t('common.close')"
+          @click="closeModal(aiDialog)"
+        >
+          <Icon name="close" :size="16" />
+        </button>
+      </div>
+
+      <p v-if="aiLoadingModels" class="hint">{{ t("models.loading") }}</p>
+
+      <div v-else-if="!aiModels.length" class="ai-empty-models">
+        <p>{{ t("diff.aiNoModelDesc") }}</p>
+        <div class="buttons">
+          <button type="button" class="secondary" @click="closeModal(aiDialog)">
+            {{ t("common.cancel") }}
+          </button>
+          <button type="button" class="primary" @click="goConfigureModels">
+            {{ t("diff.aiConfigureModel") }} <Icon name="arrow" :size="14" />
+          </button>
+        </div>
+      </div>
+
+      <template v-else>
+        <div class="ai-field">
+          <label for="diff-ai-model">{{ t("diff.aiModelLabel") }}</label>
+          <select id="diff-ai-model" v-model="aiSelectedKey">
+            <option v-for="row in aiModels" :key="row.key" :value="row.key">
+              {{ modelOptionLabel(row) }}
+            </option>
+          </select>
+        </div>
+
+        <div class="ai-field">
+          <label for="diff-ai-prompt">{{ t("diff.aiQuestionLabel") }}</label>
+          <div class="ai-chips">
+            <button
+              v-for="item in aiQuickPrompts"
+              :key="item.key"
+              type="button"
+              class="pill"
+              :class="{ active: aiPrompt === item.text }"
+              @click="aiPrompt = item.text"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+          <input
+            id="diff-ai-prompt"
+            v-model="aiPrompt"
+            type="text"
+            :placeholder="t('diff.aiQuestionPlaceholder')"
+          />
+        </div>
+
+        <div class="ai-field">
+          <div class="row">
+            <label for="diff-ai-summary">{{ t("diff.aiSummaryLabel") }}</label>
+            <span class="hint mono">
+              {{ formatBytes(aiDraftBytes) }} · ~{{ aiDraftTokens.toLocaleString() }} Token
+            </span>
+          </div>
+          <textarea
+            id="diff-ai-summary"
+            v-model="aiDraftSummary"
+            rows="9"
+            class="ai-summary-textarea"
+          ></textarea>
+        </div>
+
+        <p class="ai-privacy-note">
+          <Icon name="verify" :size="14" />
+          <span>
+            {{
+              aiSelectedRow?.isLocal
+                ? t("diff.aiPrivacyLocal", { label: aiSelectedRow.label })
+                : t("diff.aiPrivacyRemote", { label: aiSelectedRow?.label || "" })
+            }}
+          </span>
+        </p>
+
+        <div class="buttons">
+          <button type="button" class="secondary" @click="closeModal(aiDialog)">
+            {{ t("common.cancel") }}
+          </button>
+          <button
+            type="button"
+            class="primary"
+            :disabled="!aiPrompt.trim() || !aiDraftSummary.trim()"
+            @click="startAiReview"
+          >
+            <Icon name="spark" :size="14" />{{ t("diff.aiConfirmSend") }}
+          </button>
+        </div>
+      </template>
+    </div>
+  </dialog>
 </template>
 
 <style scoped>
@@ -1007,6 +1495,212 @@ function elfStatusLabel(side) {
   text-align: center;
   color: var(--muted-2);
   font-size: 13px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  flex-wrap: nowrap;
+}
+.ai-card .section-head {
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+}
+.ai-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ai-head-left h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ai-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ai-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+}
+.ai-body {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ai-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.ai-turn:last-of-type {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.ai-q {
+  align-self: flex-start;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--bubble-bg);
+  color: var(--bubble-ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+.ai-md {
+  font-size: 13.5px;
+  line-height: 1.72;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-md :is(h3, h4, h5, h6) {
+  margin: 6px 0 2px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+.ai-md p,
+.ai-md ul,
+.ai-md ol {
+  margin: 0;
+}
+.ai-md ul,
+.ai-md ol {
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ai-md code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--inline-code-bg);
+  color: var(--inline-code-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.ai-md .md-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  overflow: auto;
+  font-size: 12px;
+}
+.ai-md .md-pre code {
+  padding: 0;
+  background: transparent;
+}
+.ai-md .md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.ai-md .md-table th,
+.ai-md .md-table td {
+  padding: 6px 10px;
+  border: 1px solid var(--line-soft);
+  text-align: left;
+}
+.ai-md .md-table th {
+  background: var(--surface-2);
+  font-weight: 600;
+}
+.ai-md blockquote {
+  margin: 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--quote-border);
+  color: var(--quote-ink);
+}
+.ai-followup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.ai-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ai-followup-form {
+  display: flex;
+  gap: 8px;
+}
+.ai-followup-form input {
+  flex: 1;
+}
+.ai-review-dialog {
+  width: min(640px, 92vw);
+}
+.ai-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ai-dialog-head {
+  align-items: center;
+}
+.icon-close {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--icon-btn);
+}
+.icon-close:hover {
+  background: var(--soft);
+  color: var(--ink-strong);
+}
+.ai-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ai-field label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+.ai-summary-textarea {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  resize: vertical;
+  min-height: 140px;
+}
+.ai-privacy-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.ai-empty-models {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 13.5px;
+  line-height: 1.6;
 }
 
 @media (max-width: 960px) {

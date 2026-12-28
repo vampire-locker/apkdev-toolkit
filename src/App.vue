@@ -9,6 +9,7 @@ import {
   watch,
 } from "vue";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { version as appVersion } from "../src-tauri/tauri.conf.json";
@@ -555,6 +556,29 @@ async function showOutput() {
   }
 }
 let stopDrop;
+const closeDialog = ref();
+const closeKeepBtn = ref();
+const closePrompt = reactive({ tasks: [], exitApp: false });
+let stopCloseListen;
+
+function openClosePrompt(payload) {
+  closePrompt.tasks = Array.isArray(payload?.tasks) ? payload.tasks : [];
+  closePrompt.exitApp = Boolean(payload?.exitApp);
+  if (!closeDialog.value?.open) {
+    closeDialog.value?.showModal();
+  }
+  nextTick(() => closeKeepBtn.value?.focus({ preventScroll: true }));
+}
+
+async function confirmForceClose() {
+  closeDialog.value?.close();
+  try {
+    await invoke("confirm_close_app", { exitApp: closePrompt.exitApp });
+  } catch {
+    /* ignore */
+  }
+}
+
 onMounted(async () => {
   const root = document.getElementById("app");
   if (macTitlebar) root?.classList.add("mac-titlebar");
@@ -567,6 +591,9 @@ onMounted(async () => {
     });
   });
   void env.refresh();
+  stopCloseListen = await listen("apkdev:confirm-close", ({ payload }) => {
+    openClosePrompt(payload);
+  });
   stopDrop = await getCurrentWebview().onDragDropEvent(({ payload }) => {
     if (
       !action.value ||
@@ -590,6 +617,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   cancelPeekClose();
   window.removeEventListener("keydown", onGlobalKeydown);
+  stopCloseListen?.();
   stopDrop?.();
 });
 </script>
@@ -732,6 +760,7 @@ onBeforeUnmount(() => {
           ref="apkDiff"
           :dragging="dragging"
           @busy="running = $event"
+          @navigate="navigate"
         />
         <Environment
           v-else-if="active === 'environment'"
@@ -1277,6 +1306,57 @@ onBeforeUnmount(() => {
     <p>{{ t('workspace.rulesP3') }}</p>
     <div class="buttons">
       <button class="primary" @click="ruleDialog.close()">{{ t('common.gotIt') }}</button>
+    </div>
+  </dialog>
+
+  <dialog
+    ref="closeDialog"
+    class="close-confirm-dialog"
+    aria-labelledby="close-confirm-title"
+  >
+    <div class="close-confirm-head">
+      <span class="close-confirm-badge" aria-hidden="true">
+        <Icon name="info" :size="18" />
+      </span>
+      <div class="close-confirm-copy">
+        <h2 id="close-confirm-title">{{ t("closeConfirm.title") }}</h2>
+        <p>{{ t("closeConfirm.subtitle") }}</p>
+      </div>
+      <button
+        type="button"
+        class="close-confirm-x"
+        :aria-label="t('common.close')"
+        @click="closeDialog.close()"
+      >
+        <Icon name="close" :size="15" />
+      </button>
+    </div>
+
+    <ul v-if="closePrompt.tasks.length" class="close-task-list">
+      <li v-for="taskKey in closePrompt.tasks" :key="taskKey">
+        <span class="close-task-dot" aria-hidden="true"></span>
+        <span>{{ t("closeConfirm.tasks." + taskKey) }}</span>
+      </li>
+    </ul>
+
+    <p class="close-confirm-note">{{ t("closeConfirm.note") }}</p>
+
+    <div class="buttons">
+      <button
+        ref="closeKeepBtn"
+        type="button"
+        class="secondary"
+        @click="closeDialog.close()"
+      >
+        {{ t("closeConfirm.keepRunning") }}
+      </button>
+      <button
+        type="button"
+        class="danger-btn"
+        @click="confirmForceClose"
+      >
+        {{ t("closeConfirm.quitAnyway") }}
+      </button>
     </div>
   </dialog>
 </template>

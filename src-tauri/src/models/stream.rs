@@ -20,6 +20,12 @@ pub struct Generation {
 }
 
 impl Generation {
+    pub fn is_active(&self) -> bool {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
     pub fn begin(&self) -> Result<Arc<Job>, String> {
         let mut active = self.active.lock().unwrap();
         if active.is_some() {

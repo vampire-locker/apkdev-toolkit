@@ -10,6 +10,8 @@ use std::{fs::File, path::PathBuf};
 const CATEGORY_ORDER: &[&str] = &["dex", "lib", "res", "assets", "meta", "other"];
 const MAX_TEXT_PREVIEW: usize = 256 * 1024;
 const MAX_AXML_PREVIEW: usize = 4 * 1024 * 1024;
+const MAX_AXML_EXPORT_INPUT: usize = 16 * 1024 * 1024;
+const MAX_AXML_EXPORT_OUTPUT: usize = 32 * 1024 * 1024;
 const MAX_IMAGE_PREVIEW: usize = 4 * 1024 * 1024;
 const AXML_MAGIC: [u8; 4] = [0x03, 0x00, 0x08, 0x00];
 const ARSC_MAGIC: [u8; 4] = [0x02, 0x00, 0x0c, 0x00];
@@ -330,6 +332,72 @@ pub async fn extract_apk_entry(
         .map_err(|e| e.to_string())?
 }
 
+pub fn export_decoded(
+    apk_path: &std::path::Path,
+    entry_path: &str,
+    dest_path: &std::path::Path,
+) -> Result<u64, String> {
+    if entry_path.is_empty() || entry_path.ends_with('/') {
+        return Err(tr("不支持导出目录。", "Folder export is not supported.").into());
+    }
+    let mut file = File::open(apk_path).map_err(|e| {
+        tr_owned(
+            format!("无法打开 APK 文件：{e}"),
+            format!("Unable to open APK file: {e}"),
+        )
+    })?;
+    let archive = apk_zip::read_archive_from_file(&mut file)?;
+    let entry = archive
+        .entries
+        .iter()
+        .find(|e| e.path == entry_path && !e.is_dir)
+        .ok_or_else(|| tr("APK 中未找到指定条目。", "Entry not found in APK."))?;
+
+    let bytes = apk_zip::read_entry_prefix(&mut file, entry, archive.file_size, MAX_AXML_EXPORT_INPUT + 1)?;
+    if bytes.len() > MAX_AXML_EXPORT_INPUT {
+        return Err(tr(
+            "二进制 XML 文件超过安全解码导出上限（16 MB），请改用「反编译 APK」。",
+            "Binary XML entry exceeds the 16 MB decode export limit. Use Decompile APK instead.",
+        )
+        .into());
+    }
+    if !bytes.starts_with(&AXML_MAGIC) {
+        return Err(tr(
+            "该条目不是 Android 二进制 XML，请使用普通提取。",
+            "This entry is not compiled Android binary XML. Use Extract instead.",
+        )
+        .into());
+    }
+    let (xml, truncated) = crate::axml::decode_with_limit(&bytes, MAX_AXML_EXPORT_OUTPUT)?;
+    if truncated {
+        return Err(tr(
+            "解码后的 XML 超过安全导出上限（32 MB），请改用「反编译 APK」。",
+            "Decoded XML exceeds the 32 MB safety limit. Use Decompile APK instead.",
+        )
+        .into());
+    }
+    std::fs::write(dest_path, xml.as_bytes()).map_err(|e| {
+        tr_owned(
+            format!("无法写入解码 XML 文件：{e}"),
+            format!("Unable to write decoded XML file: {e}"),
+        )
+    })?;
+    Ok(xml.len() as u64)
+}
+
+#[tauri::command]
+pub async fn export_decoded_entry(
+    apk_path: String,
+    entry_path: String,
+    dest_path: String,
+) -> Result<u64, String> {
+    let apk = PathBuf::from(apk_path);
+    let dest = PathBuf::from(dest_path);
+    tauri::async_runtime::spawn_blocking(move || export_decoded(&apk, &entry_path, &dest))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +470,27 @@ mod tests {
 
         let bin = preview_entry(&apk, "lib/arm64-v8a/liba.so").unwrap();
         assert_eq!(bin.kind, "binary");
+    }
+
+    #[test]
+    fn exports_decoded_axml_to_utf8_file_and_rejects_plain_entries() {
+        let dir = tempdir().unwrap();
+        let apk = dir.path().join("axml_export.apk");
+        let axml = crate::axml::tests::sample_manifest_axml();
+        let zip = build_zip(&[
+            ("AndroidManifest.xml", &axml, true),
+            ("assets/config.json", b"{\"ok\":true}", true),
+        ]);
+        fs::write(&apk, zip).unwrap();
+
+        let out_xml = dir.path().join("AndroidManifest.decoded.xml");
+        let written = export_decoded(&apk, "AndroidManifest.xml", &out_xml).unwrap();
+        let saved = fs::read_to_string(&out_xml).unwrap();
+        assert_eq!(written, saved.len() as u64);
+        assert!(saved.contains("package=\"com.demo.app\""));
+        assert!(saved.contains("android:debuggable=\"true\""));
+
+        let err = export_decoded(&apk, "assets/config.json", &dir.path().join("bad.xml"));
+        assert!(err.is_err());
     }
 }

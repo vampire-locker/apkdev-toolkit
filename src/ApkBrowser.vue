@@ -1,16 +1,19 @@
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { basename } from "./actions";
 import {
   buildDirectoryView,
   compressionRatio,
+  decodedXmlFileName,
   filterEntries,
+  findTextMatches,
   formatBytes,
   formatJsonPreview,
   isPreviewablePath,
   sortEntries,
+  splitHighlightedSegments,
 } from "./apkBrowse";
 import { copyText } from "./clipboard";
 import DropArt from "./DropArt.vue";
@@ -37,11 +40,18 @@ const sortBy = ref("compressed");
 const currentDir = ref("");
 const pageLimit = ref(200);
 const extracting = ref("");
+const exportingDecoded = ref(false);
 const previewDialog = ref();
+const previewSearchInput = ref();
+const previewCodeEl = ref();
 const previewLoading = ref(false);
 const previewData = ref(null);
 const previewEntry = ref(null);
 const previewError = ref("");
+const previewNotice = ref("");
+const previewSavedPath = ref("");
+const previewQuery = ref("");
+const activeHit = ref(0);
 const prettyJson = ref(true);
 const copiedPreview = ref(false);
 let copyTimer;
@@ -57,6 +67,54 @@ const previewDisplayText = computed(() => {
   if (prettyJson.value && formattedJson.value) return formattedJson.value;
   return previewData.value.text || "";
 });
+
+const isTextPreview = computed(() =>
+  ["text", "axml"].includes(previewData.value?.kind),
+);
+
+const previewSearch = computed(() =>
+  isTextPreview.value
+    ? findTextMatches(previewDisplayText.value, previewQuery.value)
+    : { matches: [], capped: false },
+);
+
+const previewSegments = computed(() => {
+  if (!isTextPreview.value) return [];
+  const matches = previewSearch.value.matches;
+  const idx = matches.length ? activeHit.value : -1;
+  return splitHighlightedSegments(previewDisplayText.value, matches, idx);
+});
+
+watch([previewDisplayText, previewQuery], () => {
+  activeHit.value = 0;
+  if (previewSearch.value.matches.length) {
+    scrollActiveHit();
+  }
+});
+
+function scrollActiveHit() {
+  nextTick(() => {
+    const el = previewCodeEl.value?.querySelector("mark.hit.active");
+    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+  });
+}
+
+function jumpHit(delta) {
+  const total = previewSearch.value.matches.length;
+  if (!total) return;
+  activeHit.value = (activeHit.value + delta + total) % total;
+  scrollActiveHit();
+}
+
+function onPreviewKeydown(e) {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && isTextPreview.value) {
+    e.preventDefault();
+    previewSearchInput.value?.focus();
+    previewSearchInput.value?.select();
+  }
+}
+
+onBeforeUnmount(() => clearTimeout(copyTimer));
 
 const isHeroEmpty = computed(() => !listing.value && !loading.value);
 const effectiveFlat = computed(
@@ -159,7 +217,7 @@ async function loadApk(path) {
   }
 }
 
-async function extract(entry) {
+async function extract(entry, fromPreview = false) {
   if (!listing.value || extracting.value) return;
   if (!isTauri()) {
     error.value = t("workspace.desktopOnlyFileError");
@@ -168,6 +226,11 @@ async function extract(entry) {
   error.value = "";
   notice.value = "";
   extractedPath.value = "";
+  if (fromPreview) {
+    previewError.value = "";
+    previewNotice.value = "";
+    previewSavedPath.value = "";
+  }
   const defaultName = basename(entry.path);
   try {
     const dest = await save({ defaultPath: defaultName });
@@ -178,25 +241,72 @@ async function extract(entry) {
       entryPath: entry.path,
       destPath: dest,
     });
-    extractedPath.value = dest;
-    notice.value = t("browser.extractedNotice", {
+    const message = t("browser.extractedNotice", {
       name: defaultName,
       size: formatBytes(written),
     });
+    extractedPath.value = dest;
+    notice.value = message;
+    if (fromPreview) {
+      previewSavedPath.value = dest;
+      previewNotice.value = message;
+    }
   } catch (e) {
-    error.value = String(e);
+    if (fromPreview) previewError.value = String(e);
+    else error.value = String(e);
   } finally {
     extracting.value = "";
   }
 }
 
-async function showExtracted() {
-  if (!extractedPath.value) return;
+async function exportDecodedXml() {
+  if (!listing.value || !previewEntry.value || exportingDecoded.value) return;
+  if (!isTauri()) {
+    previewError.value = t("workspace.desktopOnlyFileError");
+    return;
+  }
+  previewError.value = "";
+  previewNotice.value = "";
+  previewSavedPath.value = "";
+  const defaultName = decodedXmlFileName(previewEntry.value.path);
   try {
-    await invoke("show_location", { path: extractedPath.value });
+    const dest = await save({
+      defaultPath: defaultName,
+      filters: [{ name: "XML", extensions: ["xml"] }],
+    });
+    if (!dest) return;
+    exportingDecoded.value = true;
+    const written = await invoke("export_decoded_entry", {
+      apkPath: listing.value.path,
+      entryPath: previewEntry.value.path,
+      destPath: dest,
+    });
+    const message = t("browser.exportedDecodedNotice", {
+      name: basename(dest),
+      size: formatBytes(written),
+    });
+    previewSavedPath.value = dest;
+    previewNotice.value = message;
+    extractedPath.value = dest;
+    notice.value = message;
+  } catch (e) {
+    previewError.value = String(e);
+  } finally {
+    exportingDecoded.value = false;
+  }
+}
+
+async function showLocation(path) {
+  if (!path) return;
+  try {
+    await invoke("show_location", { path });
   } catch (e) {
     error.value = String(e);
   }
+}
+
+async function showExtracted() {
+  await showLocation(extractedPath.value);
 }
 
 function resetFilters() {
@@ -215,6 +325,10 @@ async function openPreview(entry) {
   previewEntry.value = entry;
   previewData.value = null;
   previewError.value = "";
+  previewNotice.value = "";
+  previewSavedPath.value = "";
+  previewQuery.value = "";
+  activeHit.value = 0;
   prettyJson.value = true;
   copiedPreview.value = false;
   previewLoading.value = true;
@@ -230,6 +344,16 @@ async function openPreview(entry) {
   } finally {
     previewLoading.value = false;
   }
+}
+
+function resetPreviewState() {
+  previewData.value = null;
+  previewEntry.value = null;
+  previewError.value = "";
+  previewNotice.value = "";
+  previewSavedPath.value = "";
+  previewQuery.value = "";
+  activeHit.value = 0;
 }
 
 async function copyPreviewText() {
@@ -667,7 +791,8 @@ async function copyPreviewText() {
     class="preview-dialog"
     tabindex="-1"
     :aria-label="t('browser.previewDialogLabel')"
-    @close="previewData = null; previewEntry = null; previewError = ''"
+    @keydown="onPreviewKeydown"
+    @close="resetPreviewState"
   >
     <div v-if="previewEntry" class="preview-shell">
       <div class="row preview-head">
@@ -685,7 +810,7 @@ async function copyPreviewText() {
             {{ prettyJson ? t("browser.rawText") : t("browser.formatJson") }}
           </button>
           <button
-            v-if="previewData?.kind === 'text' || previewData?.kind === 'axml'"
+            v-if="isTextPreview"
             type="button"
             class="secondary compact-btn"
             @click="copyPreviewText"
@@ -695,10 +820,23 @@ async function copyPreviewText() {
             }}
           </button>
           <button
+            v-if="previewData?.kind === 'axml'"
+            type="button"
+            class="secondary compact-btn"
+            :disabled="exportingDecoded"
+            @click="exportDecodedXml"
+          >
+            <Icon
+              :name="exportingDecoded ? 'refresh' : 'down'"
+              :class="{ spin: exportingDecoded }"
+              :size="14"
+            />{{ t("browser.exportDecodedXml") }}
+          </button>
+          <button
             type="button"
             class="secondary compact-btn"
             :disabled="!!extracting"
-            @click="extract(previewEntry)"
+            @click="extract(previewEntry, true)"
           >
             <Icon name="down" :size="14" />{{ t("browser.extract") }}
           </button>
@@ -711,6 +849,63 @@ async function copyPreviewText() {
             <Icon name="close" :size="16" />
           </button>
         </div>
+      </div>
+
+      <div v-if="isTextPreview && !previewLoading && !previewError" class="preview-search">
+        <Icon name="search" :size="14" class="search-ic" />
+        <input
+          ref="previewSearchInput"
+          v-model="previewQuery"
+          type="search"
+          class="preview-search-input"
+          :placeholder="t('browser.previewSearchPlaceholder')"
+          :aria-label="t('browser.previewSearchPlaceholder')"
+          @keydown.enter.prevent="jumpHit($event.shiftKey ? -1 : 1)"
+        />
+        <span v-if="previewQuery.trim()" class="match-count">
+          <template v-if="previewSearch.matches.length">
+            {{ activeHit + 1 }} / {{ previewSearch.matches.length
+            }}{{ previewSearch.capped ? "+" : "" }}
+          </template>
+          <template v-else>
+            {{ t("browser.previewSearchNoMatch") }}
+          </template>
+        </span>
+        <div class="search-nav">
+          <button
+            type="button"
+            class="nav-hit-btn"
+            :disabled="!previewSearch.matches.length"
+            :title="t('browser.previewSearchPrev')"
+            :aria-label="t('browser.previewSearchPrev')"
+            @click="jumpHit(-1)"
+          >
+            <Icon name="chevronUp" :size="14" />
+          </button>
+          <button
+            type="button"
+            class="nav-hit-btn"
+            :disabled="!previewSearch.matches.length"
+            :title="t('browser.previewSearchNext')"
+            :aria-label="t('browser.previewSearchNext')"
+            @click="jumpHit(1)"
+          >
+            <Icon name="chevronDown" :size="14" />
+          </button>
+        </div>
+      </div>
+
+      <div v-if="previewNotice" class="notice preview-notice" role="status">
+        <span>{{ previewNotice }}</span>
+        <button
+          v-if="previewSavedPath"
+          type="button"
+          class="link"
+          @click="showLocation(previewSavedPath)"
+        >
+          {{ t("jsonProfiles.openContainingDir") }}
+          <Icon name="arrow" :size="14" />
+        </button>
       </div>
 
       <p v-if="previewLoading" class="preview-state">
@@ -730,8 +925,13 @@ async function copyPreviewText() {
         <p v-else-if="previewData.kind === 'text' && previewData.truncated" class="notice preview-notice">
           {{ t("browser.previewTruncated") }}
         </p>
-        <div v-if="previewData.kind === 'text' || previewData.kind === 'axml'" class="preview-code" tabindex="0">
-          <pre>{{ previewDisplayText }}</pre>
+        <div
+          v-if="isTextPreview"
+          ref="previewCodeEl"
+          class="preview-code"
+          tabindex="0"
+        >
+          <pre><template v-for="(seg, idx) in previewSegments" :key="idx"><mark v-if="seg.matchIndex >= 0" class="hit" :class="{ active: seg.active }">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></pre>
         </div>
         <div v-else-if="previewData.kind === 'image'" class="preview-image-wrap">
           <img
@@ -1122,7 +1322,51 @@ async function copyPreviewText() {
   color: var(--muted);
 }
 .preview-notice {
-  margin: 14px 18px;
+  margin: 10px 18px;
+}
+.preview-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface-soft);
+  flex: none;
+}
+.search-ic {
+  color: var(--muted);
+  flex: none;
+}
+.preview-search-input {
+  flex: 1 1 200px;
+  height: 30px !important;
+  font-size: 12.5px !important;
+}
+.match-count {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.search-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+.nav-hit-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--btn-bg);
+  color: var(--ink-secondary);
+}
+.nav-hit-btn:not(:disabled):hover {
+  border-color: var(--btn-hover-border);
+  background: var(--btn-hover-bg);
+  color: var(--ink-strong);
 }
 .preview-code {
   flex: 1;
@@ -1142,6 +1386,24 @@ async function copyPreviewText() {
   line-height: 1.65;
   color: var(--code-ink);
   user-select: text;
+}
+.preview-code mark.hit {
+  background: #facc154d;
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+.preview-code mark.hit.active {
+  background: #f59e0b;
+  color: #18181b;
+  box-shadow: 0 0 0 1px #d97706;
+}
+:global(:root[data-theme="dark"]) .preview-code mark.hit {
+  background: #facc1540;
+}
+:global(:root[data-theme="dark"]) .preview-code mark.hit.active {
+  background: #fbbf24;
+  color: #18181b;
 }
 .preview-image-wrap {
   flex: 1;

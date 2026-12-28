@@ -277,6 +277,11 @@ fn find_prefix<'a>(ns_stack: &'a [(String, String)], uri: &str) -> Option<&'a st
 /// Decode compiled Android binary XML bytes into readable, indented XML text.
 /// Returns `(xml_text, truncated)`.
 pub fn decode(data: &[u8]) -> Result<(String, bool), String> {
+    decode_with_limit(data, MAX_OUTPUT_BYTES)
+}
+
+/// Decode compiled Android binary XML bytes with a caller-supplied output limit.
+pub fn decode_with_limit(data: &[u8], max_output_bytes: usize) -> Result<(String, bool), String> {
     if data.len() < 8 {
         return Err("不是有效的 Android 二进制 XML（文件过短）。".into());
     }
@@ -473,7 +478,7 @@ pub fn decode(data: &[u8]) -> Result<(String, bool), String> {
             _ => {}
         }
 
-        if out.len() >= MAX_OUTPUT_BYTES {
+        if out.len() >= max_output_bytes {
             truncated = true;
             break;
         }
@@ -487,7 +492,7 @@ pub fn decode(data: &[u8]) -> Result<(String, bool), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn push_u16(buf: &mut Vec<u8>, v: u16) {
@@ -581,8 +586,7 @@ mod tests {
         c
     }
 
-    #[test]
-    fn decodes_manifest_axml_with_namespaces_strings_ints_and_booleans() {
+    pub(crate) fn sample_manifest_axml() -> Vec<u8> {
         // 0:android 1:uri 2:manifest 3:package 4:com.demo.app 5:versionCode 6:application 7:debuggable
         let pool = build_string_pool_utf8(&[
             "android",
@@ -619,7 +623,12 @@ mod tests {
         push_u16(&mut doc, 8);
         push_u32(&mut doc, (8 + body.len()) as u32);
         doc.extend_from_slice(&body);
+        doc
+    }
 
+    #[test]
+    fn decodes_manifest_axml_with_namespaces_strings_ints_and_booleans() {
+        let doc = sample_manifest_axml();
         let (xml, truncated) = decode(&doc).unwrap();
         assert!(!truncated);
         assert!(xml.contains("xmlns:android=\"http://schemas.android.com/apk/res/android\""));

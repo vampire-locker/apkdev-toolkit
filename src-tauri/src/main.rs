@@ -21,17 +21,144 @@ mod output;
 mod paths;
 mod privacy;
 mod profiles;
+mod project_doctor;
 mod proxy;
 mod setup;
 mod smali;
+mod updater;
 mod vault;
 mod verification;
 
 use environment::{Environment, SignerAlignment};
 use operations::Request;
 use serde::Serialize;
-use tauri::{ipc::Channel, Manager, Theme};
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc,
+};
+use tauri::{ipc::Channel, Emitter, Manager, Theme};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+#[derive(Default)]
+struct TaskState {
+    active: Arc<AtomicUsize>,
+}
+
+struct TaskGuard(Arc<AtomicUsize>);
+
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl TaskState {
+    fn enter(&self) -> TaskGuard {
+        self.active.fetch_add(1, Ordering::AcqRel);
+        TaskGuard(Arc::clone(&self.active))
+    }
+
+    fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire) > 0
+    }
+}
+
+#[derive(Default)]
+struct CloseGuard {
+    confirmed_exit: AtomicBool,
+}
+
+impl CloseGuard {
+    fn is_exit_confirmed(&self) -> bool {
+        self.confirmed_exit.load(Ordering::Acquire)
+    }
+
+    fn confirm_exit(&self) {
+        self.confirmed_exit.store(true, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosePromptPayload {
+    tasks: Vec<&'static str>,
+    exit_app: bool,
+}
+
+fn active_task_keys(
+    installing: bool,
+    capturing: bool,
+    running_task: bool,
+    generating: bool,
+) -> Vec<&'static str> {
+    let mut items = Vec::new();
+    if installing {
+        items.push("install");
+    }
+    if capturing {
+        items.push("capture");
+    }
+    if running_task {
+        items.push("task");
+    }
+    if generating {
+        items.push("ai");
+    }
+    items
+}
+
+fn stop_all_background_work(app: &tauri::AppHandle) {
+    app.state::<logcat::CaptureState>().stop();
+    app.state::<models::stream::Generation>().stop();
+    app.state::<setup::InstallState>().cancel();
+}
+
+fn collect_active_work(app: &tauri::AppHandle) -> Vec<&'static str> {
+    active_task_keys(
+        app.state::<setup::InstallState>().is_active(),
+        app.state::<logcat::CaptureState>().is_active(),
+        app.state::<TaskState>().is_active(),
+        app.state::<models::stream::Generation>().is_active(),
+    )
+}
+
+fn prompt_close_if_busy(app: &tauri::AppHandle, exit_app: bool) -> bool {
+    if app.state::<CloseGuard>().is_exit_confirmed() {
+        stop_all_background_work(app);
+        return false;
+    }
+    let tasks = collect_active_work(app);
+    if tasks.is_empty() {
+        stop_all_background_work(app);
+        return false;
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    if app
+        .emit("apkdev:confirm-close", ClosePromptPayload { tasks, exit_app })
+        .is_err()
+    {
+        stop_all_background_work(app);
+        return false;
+    }
+    true
+}
+
+#[tauri::command]
+fn confirm_close_app(app: tauri::AppHandle, exit_app: bool) {
+    app.state::<CloseGuard>().confirm_exit();
+    stop_all_background_work(&app);
+    if exit_app {
+        app.exit(0);
+    } else if let Some(win) = app.get_webview_window("main") {
+        let _ = win.destroy();
+    } else {
+        app.exit(0);
+    }
+}
 
 #[derive(Serialize)]
 struct Check {
@@ -145,9 +272,11 @@ struct TaskError {
 #[tauri::command]
 async fn run_task(
     window: tauri::WebviewWindow,
+    tasks: tauri::State<'_, TaskState>,
     request: Request,
     on_log: Channel<String>,
 ) -> Result<operations::Outcome, TaskError> {
+    let _guard = tasks.enter();
     tauri::async_runtime::spawn_blocking(move || {
         let confirm = |title: &str, message: &str, accept: &str| {
             window
@@ -253,7 +382,7 @@ fn open_model_docs(id: String) -> Result<(), String> {
     open_target(models::provider(&id)?.docs)
 }
 
-fn open_target(target: &str) -> Result<(), String> {
+pub(crate) fn open_target(target: &str) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") {
         "/usr/bin/open"
     } else if cfg!(windows) {
@@ -293,7 +422,7 @@ fn main() {
         }
         return;
     }
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 std::thread::spawn(move || {
@@ -310,6 +439,8 @@ fn main() {
         .manage(analysis::AnalysisState::default())
         .manage(analysis::Pending::default())
         .manage(setup::InstallState::default())
+        .manage(TaskState::default())
+        .manage(CloseGuard::default())
         .on_webview_event(|webview, event| {
             if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 webview.state::<logcat::CaptureState>().remember_drop(paths);
@@ -319,13 +450,16 @@ fn main() {
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 window.state::<logcat::CaptureState>().remember_drop(paths);
             }
-            if matches!(
-                event,
-                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
-            ) {
-                window.state::<logcat::CaptureState>().stop();
-                window.state::<models::stream::Generation>().stop();
-                window.state::<setup::InstallState>().cancel();
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if prompt_close_if_busy(window.app_handle(), false) {
+                        api.prevent_close();
+                    }
+                }
+                tauri::WindowEvent::Destroyed => {
+                    stop_all_background_work(window.app_handle());
+                }
+                _ => {}
             }
         })
         .plugin(tauri_plugin_dialog::init())
@@ -334,12 +468,18 @@ fn main() {
             set_window_theme,
             set_app_locale,
             show_main_window,
+            confirm_close_app,
             app_diagnostics,
             apk_browser::browse_apk,
             apk_browser::preview_apk_entry,
             apk_browser::extract_apk_entry,
+            apk_browser::export_decoded_entry,
             apk_diff::diff_apks,
             apk_diff::export_diff_report,
+            apk_diff::analyze_diff,
+            project_doctor::inspect_android_project,
+            updater::check_for_updates,
+            updater::open_release_url,
             log_filter::filter_log,
             log_filter::log_summary,
             log_import::import_log,
@@ -379,6 +519,49 @@ fn main() {
             open_component_download,
             show_location
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("无法启动 APKDev");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() && prompt_close_if_busy(app_handle, true) {
+                api.prevent_exit();
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod close_guard_tests {
+    use super::*;
+
+    #[test]
+    fn close_guard_remembers_confirmed_exit() {
+        let guard = CloseGuard::default();
+        assert!(!guard.is_exit_confirmed());
+        guard.confirm_exit();
+        assert!(guard.is_exit_confirmed());
+    }
+
+    #[test]
+    fn task_state_tracks_active_guards_and_collects_task_keys() {
+        let state = TaskState::default();
+        assert!(!state.is_active());
+        {
+            let _g1 = state.enter();
+            assert!(state.is_active());
+            {
+                let _g2 = state.enter();
+                assert!(state.is_active());
+            }
+            assert!(state.is_active());
+        }
+        assert!(!state.is_active());
+
+        assert!(active_task_keys(false, false, false, false).is_empty());
+        assert_eq!(
+            active_task_keys(true, true, false, true),
+            vec!["install", "capture", "ai"]
+        );
+    }
 }

@@ -562,6 +562,7 @@ function remove() {
     :resolved-theme="resolvedTheme"
     :locale-pref="localePref"
     :resolved-locale="resolvedLocale"
+    @open-proxy="section = 'appearance'"
   />
   <template v-else-if="section === 'models'">
     <section class="panel model-card">

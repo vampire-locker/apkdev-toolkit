@@ -88,6 +88,12 @@ pub struct CaptureState {
 }
 
 impl CaptureState {
+    pub fn is_active(&self) -> bool {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
     pub fn stop(&self) {
         if let Some(recording) = self.active.lock().unwrap().as_ref() {
             recording.stop();

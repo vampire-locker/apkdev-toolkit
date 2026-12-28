@@ -5,18 +5,27 @@ use crate::{
     elf::{self, ElfSummary},
     environment::Environment,
     i18n::{tr, tr_owned},
+    models::{
+        self,
+        stream::{Generation, Reply},
+    },
     paths::tool_path,
     verification::{self, Status},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
+use tauri::ipc::Channel;
 
 const CATEGORY_ORDER: &[&str] = &["dex", "lib", "res", "assets", "meta", "other"];
 const MAX_REPORT_BYTES: usize = 20 * 1024 * 1024;
+const MAX_DIFF_SUMMARY_BYTES: usize = 128 * 1024;
+const MAX_DIFF_QUESTION_BYTES: usize = 4096;
+const MAX_DIFF_HISTORY_TURNS: usize = 12;
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -535,6 +544,135 @@ pub async fn export_diff_report(path: String, content: String) -> Result<String,
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffTurn {
+    pub question: String,
+    pub answer: String,
+}
+
+fn diff_system_prompt(locale: Option<&str>) -> &'static str {
+    if models::is_en(locale) {
+        "You are a senior Android release, security, and app-size optimization engineer. \
+Analyze the provided APK diff summary (never fabricate files, permissions, or SDKs not present in the summary). \
+Do not merely restate numbers already obvious in the table; prioritize release risks, attribution, and actionable decisions. \
+When giving an initial review, structure concisely in Markdown: \
+1. **Release Risk Assessment** (certificate changes, high-risk/store-sensitive permissions, ABI drops, 16 KB ELF regressions, abnormal compression/size jumps). \
+2. **Size Delta & SDK Attribution** (group major `.so`, `assets/`, `res/`, `dex` changes by likely SDK/module and suggest concrete size optimizations). \
+3. **Shareable Release Summary** (3–5 crisp bullet points ready to paste into team chat or QA tickets). \
+For follow-up questions, answer directly and concisely based on the same diff summary."
+    } else {
+        "你是资深 Android 发版、合规与包体优化工程师。请基于提供的 APK 差异摘要进行分析（严禁编造摘要中不存在的文件、权限或 SDK）。\
+不要机械复述表格里已经一眼可见的数字，重点给出风险判断、业务/SDK 归因与可执行建议。\
+首次解读请用简洁 Markdown 按以下结构输出：\
+1. **发版风险评级与重点提醒**（签名证书变更、应用商店/隐私敏感权限新增、ABI 增减影响面、16 KB 原生库退化、异常压缩方式或体积突增）；\
+2. **体积增量与三方 SDK 归因**（结合 `.so`、`assets/`、`res/`、`dex` 文件路径识别主要增量来源与可能的 SDK 变动，给出可落地的瘦身建议）；\
+3. **可直接转发的变更摘要**（3–5 条精炼要点，适合直接贴入工作群或提测单）。\
+后续追问请结合同一份差异摘要直接、简明作答。"
+    }
+}
+
+fn build_diff_messages(
+    diff_summary: &str,
+    history: &[DiffTurn],
+    question: &str,
+    locale: Option<&str>,
+) -> Result<Value, String> {
+    let en = models::is_en(locale);
+    let summary = diff_summary.trim();
+    if summary.is_empty() {
+        return Err(if en {
+            "Diff summary is empty."
+        } else {
+            "差异摘要为空，无法分析。"
+        }
+        .into());
+    }
+    if summary.len() > MAX_DIFF_SUMMARY_BYTES {
+        return Err(if en {
+            "Diff summary exceeds the 128 KB limit. Trim the preview before sending."
+        } else {
+            "差异摘要超过 128 KB 上限，请精简后再发送。"
+        }
+        .into());
+    }
+    let prompt = question.trim();
+    if prompt.is_empty() {
+        return Err(if en {
+            "Please enter a question or pick a quick prompt."
+        } else {
+            "请输入分析问题或选择快捷分析模板。"
+        }
+        .into());
+    }
+    if prompt.len() > MAX_DIFF_QUESTION_BYTES {
+        return Err(if en {
+            "Question is too long (limit 4 KB)."
+        } else {
+            "问题内容过长，请精简至 4 KB 以内。"
+        }
+        .into());
+    }
+
+    let mut messages = vec![json!({
+        "role": "system",
+        "content": diff_system_prompt(locale),
+    })];
+    let context_prefix = if en {
+        "Here is the sanitized APK diff summary:\n\n"
+    } else {
+        "以下是本次对比生成的脱敏 APK 差异摘要：\n\n"
+    };
+
+    let recent_start = history.len().saturating_sub(MAX_DIFF_HISTORY_TURNS);
+    let recent = &history[recent_start..];
+    if recent.is_empty() {
+        messages.push(json!({
+            "role": "user",
+            "content": format!("{context_prefix}{summary}\n\n---\n\n{prompt}"),
+        }));
+    } else {
+        for (idx, turn) in recent.iter().enumerate() {
+            let user_text = if idx == 0 {
+                format!("{context_prefix}{summary}\n\n---\n\n{}", turn.question.trim())
+            } else {
+                turn.question.trim().to_owned()
+            };
+            messages.push(json!({ "role": "user", "content": user_text }));
+            messages.push(json!({ "role": "assistant", "content": turn.answer.trim() }));
+        }
+        messages.push(json!({ "role": "user", "content": prompt }));
+    }
+    Ok(Value::Array(messages))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn analyze_diff(
+    generation: tauri::State<'_, Generation>,
+    provider: String,
+    endpoint: Option<String>,
+    model: String,
+    diff_summary: String,
+    history: Vec<DiffTurn>,
+    question: String,
+    locale: Option<String>,
+    on_chunk: Channel<String>,
+) -> Result<Reply, String> {
+    let resolved =
+        models::resolve_provider(&provider, &model, endpoint.as_deref(), locale.as_deref())?;
+    let messages = build_diff_messages(&diff_summary, &history, &question, locale.as_deref())?;
+    let job = generation.begin()?;
+    let run = tauri::async_runtime::spawn_blocking(move || {
+        job.run(&resolved, &model, messages, locale.as_deref(), |chunk| {
+            let _ = on_chunk.send(chunk.to_owned());
+        })
+    })
+    .await;
+    generation.finish();
+    run.map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,5 +745,28 @@ mod tests {
             vec!["android.permission.CAMERA", "android.permission.INTERNET"]
         );
         assert_eq!(meta.abis, vec!["arm64-v8a", "armeabi-v7a"]);
+    }
+
+    #[test]
+    fn builds_bilingual_diff_ai_messages_and_enforces_limits() {
+        let msgs_zh = build_diff_messages("# APK 差异", &[], "分析发版风险", Some("zh-CN")).unwrap();
+        let arr = msgs_zh.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert!(arr[0]["content"].as_str().unwrap().contains("发版风险评级"));
+        assert!(arr[1]["content"].as_str().unwrap().contains("分析发版风险"));
+
+        let history = vec![DiffTurn {
+            question: "First".into(),
+            answer: "Summary".into(),
+        }];
+        let msgs_en = build_diff_messages("# APK Diff", &history, "Any slimming tips?", Some("en")).unwrap();
+        let arr_en = msgs_en.as_array().unwrap();
+        assert_eq!(arr_en.len(), 4);
+        assert!(arr_en[0]["content"].as_str().unwrap().contains("Release Risk Assessment"));
+        assert_eq!(arr_en[3]["content"].as_str().unwrap(), "Any slimming tips?");
+
+        assert!(build_diff_messages("", &[], "q", Some("en")).is_err());
+        assert!(build_diff_messages("x", &[], "   ", Some("en")).is_err());
+        assert!(build_diff_messages(&"a".repeat(MAX_DIFF_SUMMARY_BYTES + 1), &[], "q", Some("en")).is_err());
     }
 }

@@ -127,3 +127,62 @@ export function formatJsonPreview(text) {
     return null
   }
 }
+
+export function findTextMatches(text, query, maxMatches = 500) {
+  const source = typeof text === 'string' ? text : ''
+  const needle = typeof query === 'string' ? query.trim().toLowerCase() : ''
+  if (!source || !needle) return { matches: [], capped: false }
+
+  const lower = source.toLowerCase()
+  const matches = []
+  let pos = 0
+  let capped = false
+
+  while (pos <= lower.length - needle.length) {
+    const idx = lower.indexOf(needle, pos)
+    if (idx < 0) break
+    if (matches.length >= maxMatches) {
+      capped = true
+      break
+    }
+    matches.push({ start: idx, end: idx + needle.length })
+    pos = idx + Math.max(1, needle.length)
+  }
+
+  return { matches, capped }
+}
+
+export function splitHighlightedSegments(text, matches, activeIndex = -1) {
+  const source = typeof text === 'string' ? text : ''
+  if (!source) return []
+  if (!Array.isArray(matches) || matches.length === 0) {
+    return [{ text: source, matchIndex: -1, active: false }]
+  }
+
+  const segments = []
+  let cursor = 0
+  for (let i = 0; i < matches.length; i++) {
+    const { start, end } = matches[i]
+    if (start > cursor) {
+      segments.push({ text: source.slice(cursor, start), matchIndex: -1, active: false })
+    }
+    segments.push({
+      text: source.slice(start, end),
+      matchIndex: i,
+      active: i === activeIndex,
+    })
+    cursor = end
+  }
+  if (cursor < source.length) {
+    segments.push({ text: source.slice(cursor), matchIndex: -1, active: false })
+  }
+  return segments
+}
+
+export function decodedXmlFileName(entryPath) {
+  const base = String(entryPath || '').split('/').pop() || 'manifest.xml'
+  if (/\.xml$/i.test(base)) {
+    return base.replace(/\.xml$/i, '.decoded.xml')
+  }
+  return `${base}.decoded.xml`
+}

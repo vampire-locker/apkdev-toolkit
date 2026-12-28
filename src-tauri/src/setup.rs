@@ -70,6 +70,13 @@ pub struct InstallState {
 }
 
 impl InstallState {
+    pub fn is_active(&self) -> bool {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
     pub fn begin(&self) -> Result<Arc<AtomicBool>, InstallError> {
         let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_some() {

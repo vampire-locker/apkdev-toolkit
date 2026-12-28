@@ -61,13 +61,14 @@ APKDev brings daily Android APK inspection, diffing, rebuilding, signing, and de
 
 ## Highlights
 
-- **Pure-Rust APK Browser & Binary AXML Preview**: Inspect directory trees, category size breakdown, and compression ratios without decompiling; decode and preview `AndroidManifest.xml` / `res/**/*.xml`, JSON, and images inline, or extract single files with CRC-32 verification.
-- **APK Diff & Markdown Reports**: Compare package size, file additions/removals/changes, versions, permissions, signing certificate fingerprints, and 16 KB native library status, with one-click Chinese or English Markdown export.
+- **Pure-Rust APK Browser, Preview Search & Decoded XML Export**: Inspect directory trees, category size breakdown, and compression ratios without decompiling; decode and preview `AndroidManifest.xml` / `res/**/*.xml`, JSON, and images inline with `⌘/Ctrl+F` search & highlight navigation, full UTF-8 decoded XML export (`.decoded.xml`), and CRC-32 verified extraction.
+- **APK Diff, AI Risk Review & Markdown Reports**: Compare package size, file additions/removals/changes, versions, permissions, signing certificate fingerprints, and 16 KB native library status; optionally run pre-send reviewed **AI Risk Review** with follow-up Q&A and export bilingual Markdown reports including AI findings.
 - **16 KB Page-Size & Signature Verification**: Independently check ZIP alignment, 64-bit `.so` ELF `PT_LOAD` 16 KB alignment, and APK signature schemes (v1/v2/v3/v4) with full certificate digests (ZIP alignment can be fixed by aligning/re-signing, while non-16 KB `.so` ELF segments require rebuilding with 16 KB NDK settings or updating the corresponding SDK).
 - **Multi-DEX Decompile, Rebuild, Sign & Smali Merge**: Preserve multi-DEX layouts on decompile/rebuild, run one-step Rebuild & Sign with JSON signing profiles, and merge smali safely on case-insensitive disks.
 - **Device Control & Multi-Process Logcat**: Install, launch, or uninstall apps via ADB; capture main-process (`--pid`) or multi-process/restart-aware (`--uid`) logs; or import local logs with keyword, tag, level, and crash/ANR filters.
 - **Optional Privacy-First AI Diagnostics**: Bring your own API key for major providers (DeepSeek, Qwen, Zhipu GLM, Kimi, Doubao, SiliconFlow, MiniMax, OpenAI, Google Gemini, Anthropic Claude native Messages API, xAI, Mistral, Groq, OpenRouter) or custom HTTPS endpoints, or run offline via local Ollama / LM Studio without a key; includes full pre-send log review/editing, 6 built-in redaction rules, and custom regexes.
-- **Native Desktop Polish**: Light/Dark/System themes, English/Chinese UI synced to backend errors & native dialogs, collapsible hover-to-peek sidebar (`⌘\` / `Ctrl+\`), background environment pre-check, and **Settings → About** one-click sanitized diagnostics copy.
+- **Background Environment Setup & Project Doctor**: One-click batch installation of missing components with live transfer progress, proxy support, and local package import, plus a read-only **Project Doctor** tab scanning local JDKs, Android Studio, SDKs, and NDKs and checking Android project AGP / Gradle / JDK / `compileSdk` compatibility.
+- **Native Desktop Polish**: Light/Dark/System themes, English/Chinese UI synced to backend errors & dialogs, collapsible hover-to-peek sidebar (`⌘\` / `Ctrl+\`), busy-state quit protection, and **Settings → About** in-app update checking and one-click sanitized diagnostics copy.
 
 ## Requirements & Installation
 
